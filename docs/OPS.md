@@ -456,15 +456,26 @@ Function concurrency limits (account cap 5 on free, steps executing code only; s
 | people-index-refresh | 1 per user |
 | favorites-digest, upload-reconciler, ai-index-sweep, zip-cleanup, usage-anomaly-daily, pricing-summary-weekly, capacity-check, scout-clip-cleanup | none (only the account cap) |
 
-**OPEN: Vercel preview deployments run these crons too, against the production database** (measured 2026-11-29).
-`capacity_snapshots` holds one row per hourly run, so a day should have 24: Nov 24 had 94, Nov 25 and 26 had 144
-(six runners), Nov 27 had 74, and on Nov 29 this branch's own preview wrote a row at 22:23:08, four seconds after
-production's, carrying an Inngest reading of 0 (its branch environment's signing key sees no runs). This is the same
-thing as the October oddity (48 `capacity-check` snapshots a day on Oct 5-7). Only `capacity-check` is measured,
-but nothing about it is special, so assume every cron does the same (favorites-digest, upload-reconciler,
-ai-index-sweep, zip-cleanup, r2-infrequent-access, the SPS pull watchdog, the anomaly and pricing emails), once per
-live preview, writing to production. Whether a branch environment's runs count against the account's execution
-quota is unmeasured; if they do, every open PR adds roughly the cron baseline (~490 a day). The capacity check now takes the Inngest reading only when
-`VERCEL_ENV` is production or unset (`readsInngestUsage`), and keeps the highest reading per hour so an old
-preview's 0 cannot hide production's. The real fix (previews must not run crons or must not reach the production
-database) is not done; it needs a decision. Check the Apps page in the Inngest dashboard if executions look doubled.
+**Crons run in production only (since 2026-11-29).** Vercel preview deployments sync to Inngest branch environments,
+and Inngest fires their crons too, with the PRODUCTION database and R2 (measured: `capacity_snapshots` should get 24
+rows a day and got 94 on Nov 24, 144 on Nov 25 and 26, 74 on Nov 27; the October "48 a day" oddity was the same
+thing). Inngest archives a branch environment 3 days after its last deploy (its docs), which fits the extra rows coming and going.
+Every cron handler now calls `skipCronOutsideProduction("<id>")` first (`src/lib/inngest/runtime.ts`) and, unless
+`VERCEL_ENV === "production"`, returns `{skipped: "non-production"}` with one log line before any step. An unset
+`VERCEL_ENV` (a local `inngest dev`, whose `.env.local` is production) is NOT production. To run a cron outside
+production on purpose, set `INNGEST_RUN_CRONS_OUTSIDE_PRODUCTION=true` (never on Vercel's Preview environment). A
+test in `runtime.test.ts` runs every registered cron as a preview would and fails if any touches a step. The guard runs for the crons'
+manual events too (`ops/capacity.run` etc.), so a manual run against a preview is skipped as well.
+- **Not covered: event-triggered functions.** A preview still runs its own event functions against production when
+  something in the preview sends an event: an upload or retry in the preview UI (`process-uploaded-image`/`-video`),
+  a design edit (`cover-raster`, `cover-focal`, `auto-focal`), a download (`zip-build`), AI lanes (`ai-index`, which
+  calls Modal and costs money, then `face-cluster`, `identity-scan`, `highlights-auto-fill`, `people-index-refresh`),
+  an SPS pull (`sps-pull`), and `scout-clip-cleanup`. With the crons guarded, nothing starts these in a preview
+  unless a person uses the preview. They were left alone on purpose.
+- **The dashboard alternative** (not done; Mason's call): Inngest documents no setting that skips cron triggers in
+  branch environments. Its documented way to turn branch environments off entirely is to delete the Preview-scoped
+  Inngest env vars (`INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`) in Vercel. That would also stop the event functions
+  above in previews, and previews could then no longer run any background job.
+- **Check it** (one row per hour expected; a 2 means a second runner is back):
+  `select date_trunc('hour', taken_at) h, count(*) from capacity_snapshots where taken_at > now() - interval '24 hours' group by 1 order by 1 desc;`
+  A manual `ops/capacity.run` also adds a row, so read a 2 next to a known manual run as expected.

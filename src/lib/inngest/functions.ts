@@ -1,5 +1,6 @@
 import { NonRetriableError } from "inngest";
 import { inngest } from "./client";
+import { skipCronOutsideProduction } from "./runtime";
 import { createServiceClient } from "@/lib/supabase/server";
 import {
   UNREADABLE_FILE_ERROR_PREFIX,
@@ -204,6 +205,8 @@ export const favoritesDigest = inngest.createFunction(
   { id: "favorites-digest", retries: 1 },
   { cron: "*/30 * * * *" },
   async ({ step }) => {
+    const skip = skipCronOutsideProduction("favorites-digest");
+    if (skip) return skip;
     const candidates = await step.run("find-candidates", async () => {
       const supabase = createServiceClient();
       return findDigestCandidates(supabase, new Date());
@@ -291,6 +294,8 @@ export const uploadReconciler = inngest.createFunction(
   // (first-run backfills, post-incident cleanup).
   [{ cron: "43 9 * * *" }, { event: "reconciler/run" }],
   async ({ step }) => {
+    const skip = skipCronOutsideProduction("upload-reconciler");
+    if (skip) return skip;
     const stats = await step.run("reconcile", async () => {
       const supabase = createServiceClient();
       const staleCutoff = new Date(
@@ -641,6 +646,8 @@ export const aiIndexSweep = inngest.createFunction(
   // :07 and :37 — off the favorites digest's :00/:30.
   { cron: "7,37 * * * *" },
   async ({ step }) => {
+    const skip = skipCronOutsideProduction("ai-index-sweep");
+    if (skip) return skip;
     const aiEventIds = await step.run("ai-index-sweep", async () => {
       const { isAiIndexingEnabled } = await import("@/lib/ai-index/index-event");
       if (!isAiIndexingEnabled()) return [] as string[];
@@ -709,6 +716,8 @@ export const zipCleanup = inngest.createFunction(
   { id: "zip-cleanup", retries: 1 },
   { cron: "17 6 * * *" },
   async ({ step }) => {
+    const skip = skipCronOutsideProduction("zip-cleanup");
+    if (skip) return skip;
     return step.run("sweep", async () => {
       const supabase = createServiceClient();
       const cutoff = new Date().toISOString();

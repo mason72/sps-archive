@@ -7,6 +7,7 @@
  * reconciler's pattern.
  */
 import { inngest } from "./client";
+import { skipCronOutsideProduction } from "./runtime";
 import { createServiceClient } from "@/lib/supabase/server";
 import { runDailyAnomalyCheck } from "@/lib/usage/anomaly";
 import { sendPricingSummary } from "@/lib/usage/pricing-summary";
@@ -18,6 +19,8 @@ export const usageAnomalyDaily = inngest.createFunction(
   { id: "usage-anomaly-daily", retries: 1 },
   [{ cron: "7 15 * * *" }, { event: "ops/anomaly.run" }],
   async ({ step }) => {
+    const skip = skipCronOutsideProduction("usage-anomaly-daily");
+    if (skip) return skip;
     return step.run("check", async () => {
       const supabase = createServiceClient();
       const result = await runDailyAnomalyCheck(supabase);
@@ -35,6 +38,8 @@ export const pricingSummaryWeekly = inngest.createFunction(
   { id: "pricing-summary-weekly", retries: 1 },
   [{ cron: "11 15 * * 1" }, { event: "ops/pricing-summary.run" }],
   async ({ step }) => {
+    const skip = skipCronOutsideProduction("pricing-summary-weekly");
+    if (skip) return skip;
     return step.run("send", async () => {
       const supabase = createServiceClient();
       return sendPricingSummary(supabase);
@@ -55,6 +60,8 @@ export const capacityCheck = inngest.createFunction(
   { id: "capacity-check", retries: 1 },
   [{ cron: "23 * * * *" }, { event: "ops/capacity.run" }],
   async ({ step }) => {
+    const skip = skipCronOutsideProduction("capacity-check");
+    if (skip) return skip;
     return step.run("check", async () => {
       try {
         const { isAiIndexingEnabled } = await import("@/lib/ai-index/index-event");
@@ -109,6 +116,8 @@ export const r2InfrequentAccess = inngest.createFunction(
   },
   [{ cron: "41 10 * * *" }, { event: "ops/r2-ia.run" }],
   async ({ step }) => {
+    const skip = skipCronOutsideProduction("r2-infrequent-access");
+    if (skip) return skip;
     const { isIaTieringEnabled } = await import("@/lib/r2/tiering");
     if (!isIaTieringEnabled()) return { skipped: 'R2_IA_TIERING_ENABLED is not "true"' };
 
