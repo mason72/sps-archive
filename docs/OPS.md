@@ -110,7 +110,7 @@ and its cost. The alert ledger is `system_errors` rows with context
 | `ai-backlog` | 20,000+ waiting and over 7 days to clear at the last 24 h's pace | warn |
 | `unreadable` | the check itself could not read the database | critical |
 | `history-unreadable` | the check could not read `capacity_snapshots` (so `ai-stalled` is off) | warn |
-| `inngest-executions` | Inngest runs + step attempts, 24 h, averaged over 7 days of readings x 30, against the plan quota (`INNGEST_PLAN`) | 70% / 90%; warn when one day spends 10% |
+| `inngest-executions` | Inngest runs + step attempts against the plan quota (`INNGEST_PLAN`): 30-day total, 7-day pace x30, last 24 h | 70% / 90% of the quota; one day 10% / 30% |
 | `inngest-unreadable` | the Insights API read failed, so nothing warns before the free quota pauses everything | warn |
 
 - **Resizing** is a Management API call (or the dashboard's Compute and Disk
@@ -431,10 +431,13 @@ judging against 50k.
 
 **The early warning (built 2026-11-29):** the hourly `capacity-check` reads the last 24 hours of runs + step
 attempts from Inngest's Insights API (`POST https://api.inngest.com/v2/insights/query`, signing-key auth,
-`src/lib/inngest/usage.ts`), stores it in `capacity_snapshots.data.inngest`, and averages the last 7 days of those
-readings into a monthly pace. Findings `inngest-executions` (warn at 70% of the quota on the pace, critical at 90%,
-or warn when ONE day spends a tenth of the month, i.e. a bulk job is running) and `inngest-unreadable` (the read
-failed, so nothing is watching). By hand: `npx tsx scripts/capacity-check.ts` prints the `Inngest, 24h` line.
+`src/lib/inngest/usage.ts`) and stores it in `capacity_snapshots.data.inngest`. From those hourly readings it judges
+three things against the plan quota (`INNGEST_PLAN`): what the **last 30 days already spent** (one reading per hour,
+summed, / 24, so a big week stays counted after it ends), the **7-day pace** (x30), and the **last 24 hours** alone.
+Finding `inngest-executions`: warn at 70% of the quota on the 30-day total or the pace, or when one day spends 10%;
+critical at 90%, or when one day spends 30% (a runaway). Finding `inngest-unreadable`: the read failed, so nothing is
+watching. The 30-day total reads low until 30 days of readings exist (the detail says how many hours it has). By
+hand: `npx tsx scripts/capacity-check.ts` prints the `Inngest, 24h` line.
 - It counts step ATTEMPTS, so retries count; Inngest's pricing page does not say whether retries are billed, so the
   reading may run a little high. It has not yet been compared with the Billing page's number: do that once and note
   the ratio here.

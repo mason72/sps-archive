@@ -11,7 +11,8 @@
  *     resolves to https://evil.com/;
  *   - no control characters: the URL parser drops tab and newline, so
  *     "/\t/evil.com" becomes "//evil.com";
- *   - and, as the last word, the value must resolve to the same origin.
+ *   - and, as the last word, the value must resolve to the same origin, to a
+ *     path that does not itself start with "//" ("/..//evil.com" would).
  */
 const PROBE_ORIGIN = "https://pixeltrunk.invalid";
 
@@ -20,7 +21,10 @@ export function safeRedirectPath(raw: string | null | undefined, fallback = "/")
   if (!raw.startsWith("/") || raw.startsWith("//")) return fallback;
   if (/[\\\u0000-\u001f\u007f]/.test(raw)) return fallback;
   try {
-    if (new URL(raw, PROBE_ORIGIN).origin !== PROBE_ORIGIN) return fallback;
+    const url = new URL(raw, PROBE_ORIGIN);
+    if (url.origin !== PROBE_ORIGIN) return fallback;
+    // Dot segments can resolve to a path that starts with "//" ("/..//evil.com").
+    if (url.pathname.startsWith("//")) return fallback;
   } catch {
     return fallback;
   }

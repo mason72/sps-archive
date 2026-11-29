@@ -18,6 +18,8 @@ describe("safeRedirectPath", () => {
     ["newline that the URL parser drops", "/\n/evil.com"],
     ["leading space", " /events"],
     ["bare host", "evil.com"],
+    ["dot segments that resolve to //", "/..//evil.com"],
+    ["encoded dot segments that resolve to //", "/%2e%2e//evil.com"],
   ])("refuses %s", (_label, attack) => {
     expect(safeRedirectPath(attack)).toBe("/");
   });

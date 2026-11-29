@@ -72,11 +72,12 @@ export type ComputeSize = (typeof COMPUTE_SIZES)[number];
  *   backlog: the lane clears a normal shoot in under an hour, so a week of
  *     work waiting means the lane has lost to its inflow.
  *   inngest: the free plan pauses everything at its monthly quota, and an
- *     upgrade is a few minutes in the dashboard, so warn at 70% of the quota
- *     on the 7-day pace and go critical at 90%. A single day that spends a
- *     tenth of the month is a bulk job (an ingest, a re-pull, a loop) and warns
- *     on its own, before the 7-day average catches up. Baseline measured
- *     2026-11-29: ~490 a day (the crons), ~15,000 a month.
+ *     upgrade is a few minutes in the dashboard, so warn at 70% and go critical
+ *     at 90% of the quota, judged three ways: what the last 30 days already
+ *     spent (a big week stays counted after it ends), the 7-day pace, and the
+ *     last 24 hours alone (a tenth of the month in one day is a bulk job or a
+ *     loop and warns; three tenths is critical, before the averages catch up).
+ *     Baseline measured 2026-11-29: ~490 a day (the crons), ~15,000 a month.
  */
 export const THRESHOLDS = {
   vectorMemoryWarn: 0.6,
@@ -92,9 +93,10 @@ export const THRESHOLDS = {
   backlogStalledHours: 3,
   backlogSlowPhotos: 20_000,
   backlogSlowDays: 7,
-  inngestPaceWarn: 0.7,
-  inngestPaceCritical: 0.9,
-  inngestDayBurst: 0.1,
+  inngestWarn: 0.7,
+  inngestCritical: 0.9,
+  inngestDayWarn: 0.1,
+  inngestDayCritical: 0.3,
 } as const;
 
 export interface CapacityReading {
@@ -202,12 +204,10 @@ export interface AssessOptions {
   /** Set when the stored readings could not be read at all. */
   historyError?: string | null;
   /**
-   * Mean of the stored `inngest.executions_24h` readings from the last 7 days,
-   * this one included, and how many readings that is. Each reading is a
-   * rolling 24 hours, so the mean is the average day. Without it the pace is
-   * judged from the current reading alone.
+   * The stored `inngest.executions_24h` readings, summarized
+   * (summarizeInngestHistory). Without it only the 24-hour thresholds apply.
    */
-  inngestDaily?: { mean: number; readings: number } | null;
+  inngestHistory?: InngestHistory | null;
 }
 
 /** Turn one reading into the list of things worth telling a person. Pure. */
@@ -389,25 +389,36 @@ export function assessCapacity(
   } else if (snapshot.inngest) {
     const quota = INNGEST_PLAN.monthlyExecutions;
     const day = snapshot.inngest.executions_24h;
-    const mean = options.inngestDaily?.mean ?? day;
-    const readings = options.inngestDaily?.readings ?? 1;
-    const pace = mean * 30;
-    const paceRatio = pace / quota;
-    const burst = day >= quota * T.inngestDayBurst;
-    if (paceRatio >= T.inngestPaceWarn || burst) {
+    // No history (first hour after deploy, or it could not be read): no pace
+    // is claimed from one day; the day thresholds still apply.
+    const h = options.inngestHistory ?? { mean7d: day, readings7d: 1, total30d: day, hours30d: 1 };
+    const pace = h.mean7d * 30;
+    const usedRatio = h.total30d / quota;
+    const paceRatio = options.inngestHistory ? pace / quota : 0;
+    const dayRatio = day / quota;
+    const critical =
+      usedRatio >= T.inngestCritical ||
+      paceRatio >= T.inngestCritical ||
+      dayRatio >= T.inngestDayCritical;
+    const warn =
+      usedRatio >= T.inngestWarn || paceRatio >= T.inngestWarn || dayRatio >= T.inngestDayWarn;
+    if (critical || warn) {
+      const plan = `the ${INNGEST_PLAN.name} plan's ${n(quota)}`;
+      const headline =
+        usedRatio >= T.inngestWarn
+          ? `Background jobs have used about ${n(h.total30d)} Inngest executions in 30 days, ${pct(usedRatio)} of ${plan}`
+          : paceRatio >= T.inngestWarn
+            ? `Background jobs are on pace for ${n(pace)} Inngest executions a month, ${pct(paceRatio)} of ${plan}`
+            : `Background jobs used ${n(day)} Inngest executions in the last 24 hours, ${pct(dayRatio)} of ${plan} for a month`;
       findings.push({
         key: "inngest-executions",
-        severity: paceRatio >= T.inngestPaceCritical ? "critical" : "warn",
-        headline:
-          paceRatio >= T.inngestPaceWarn
-            ? `Background jobs are on pace for ${n(pace)} Inngest executions a month, ` +
-              `${pct(paceRatio)} of the ${INNGEST_PLAN.name} plan's ${n(quota)}`
-            : `Background jobs used ${n(day)} Inngest executions in the last 24 hours, ` +
-              `${pct(day / quota)} of the ${INNGEST_PLAN.name} plan's month`,
+        severity: critical ? "critical" : "warn",
+        headline,
         detail:
           `${n(day)} in the last 24 hours (${n(snapshot.inngest.runs_24h)} runs + ` +
-          `${n(snapshot.inngest.step_attempts_24h)} step attempts); ${n(mean)} a day on average ` +
-          `over ${readings} hourly reading${readings === 1 ? "" : "s"} from the last 7 days. ` +
+          `${n(snapshot.inngest.step_attempts_24h)} step attempts); ${n(h.mean7d)} a day on ` +
+          `average over the last 7 days (${h.readings7d} hourly reading${h.readings7d === 1 ? "" : "s"}); ` +
+          `about ${n(h.total30d)} in the last 30 days (from ${h.hours30d} of 720 hours of readings). ` +
           `A normal day is about 500. At ${n(quota)} in a month Inngest PAUSES every background ` +
           `job, these alarms included, until the plan is upgraded.`,
         action:
@@ -512,14 +523,15 @@ export async function runCapacityCheck(
   const notify = options.notify ?? true;
   const snapshot = await readCapacity(supabase);
   const earlier = await earlierBacklog(supabase);
-  const inngestDaily = snapshot.inngest
-    ? await inngestDailyMean(supabase, snapshot.inngest.executions_24h)
-    : null;
+  const inngestHistory = snapshot.inngest
+    ? await readInngestHistory(supabase, snapshot.inngest.executions_24h)
+    : { history: null, error: null };
+  const historyError = [earlier.error, inngestHistory.error].filter(Boolean).join(" | ") || null;
   const findings = assessCapacity(snapshot, {
     aiEnabled: options.aiEnabled,
     earlierBacklogPhotos: earlier.photos,
-    historyError: earlier.error,
-    inngestDaily,
+    historyError,
+    inngestHistory: inngestHistory.history,
   });
   if (!notify) return { findings, alerted: [], emailed: false, snapshot };
 
@@ -624,41 +636,92 @@ async function earlierBacklog(
   return { photos: typeof value === "number" && Number.isFinite(value) ? value : null, error: null };
 }
 
-/**
- * The average day of Inngest executions over the last 7 days: the mean of the
- * stored rolling-24-hour readings plus the current one. A history that cannot
- * be read gives null, and the pace is then judged from today alone (the
- * history-unreadable finding already says the history is gone).
- */
-async function inngestDailyMean(
-  supabase: SupabaseDB,
-  current: number
-): Promise<{ mean: number; readings: number } | null> {
-  const since = new Date(Date.now() - 7 * 24 * 3_600_000).toISOString();
-  const { data, error } = await supabase
-    .from("capacity_snapshots")
-    .select("executions:data->inngest->executions_24h")
-    .gte("taken_at", since)
-    .not("data->inngest", "is", null)
-    .order("taken_at", { ascending: false })
-    // 7 days of hourly readings is 168; the cap keeps a doubled cron honest.
-    .limit(400);
-  if (error) return null;
-  return meanDaily(
-    (data ?? []).map((row) => (row as { executions?: unknown }).executions),
-    current
-  );
+export interface InngestHistory {
+  /** Average day over the last 7 days (mean of rolling-24-hour readings). */
+  mean7d: number;
+  readings7d: number;
+  /** Executions in the last 30 days, approximately: one reading per hour, summed, / 24. */
+  total30d: number;
+  /** How many of the 720 hours had a reading; fewer means total30d reads low. */
+  hours30d: number;
 }
 
-/** Mean of the readable stored counts plus the current one. Pure. */
-export function meanDaily(stored: unknown[], current: number): { mean: number; readings: number } {
-  const values = [current];
-  for (const raw of stored) {
-    const v = typeof raw === "string" ? Number(raw) : raw;
-    if (typeof v === "number" && Number.isInteger(v) && v >= 0) values.push(v);
+/**
+ * Read the stored readings and summarize them. A read that fails returns an
+ * error (it becomes the history-unreadable finding) and the check judges from
+ * the current reading alone.
+ */
+async function readInngestHistory(
+  supabase: SupabaseDB,
+  current: number
+): Promise<{ history: InngestHistory | null; error: string | null }> {
+  const now = new Date();
+  const since = new Date(now.getTime() - 30 * 24 * 3_600_000).toISOString();
+  const { data, error } = await supabase
+    .from("capacity_snapshots")
+    .select("taken_at, executions:data->inngest->executions_24h")
+    .gte("taken_at", since)
+    // ->> is SQL NULL for a missing value or a failed read (stored as null);
+    // -> would be a JSON null and pass this filter.
+    .not("data->inngest->>executions_24h", "is", null)
+    .order("taken_at", { ascending: false })
+    // 30 days of hourly readings is 720; PostgREST caps a response at 1,000.
+    .limit(1000);
+  if (error) return { history: null, error: `capacity_snapshots (inngest): ${error.message}` };
+  return {
+    history: summarizeInngestHistory(
+      (data ?? []) as Array<{ taken_at: string; executions: unknown }>,
+      current,
+      now
+    ),
+    error: null,
+  };
+}
+
+/** A stored count, or null when it is not a whole non-negative number. */
+function countOf(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isInteger(raw) && raw >= 0 ? raw : null;
+  if (typeof raw === "string" && /^\d+$/.test(raw)) return Number(raw);
+  return null;
+}
+
+/**
+ * Summarize hourly rolling-24-hour readings. One reading per clock hour (the
+ * newest in it; the current reading owns the current hour), so a doubled cron
+ * does not double the total. Pure.
+ */
+export function summarizeInngestHistory(
+  rows: Array<{ taken_at: string; executions: unknown }>,
+  current: number,
+  now: Date
+): InngestHistory {
+  const hourOf = (ms: number) => Math.floor(ms / 3_600_000);
+  const nowHour = hourOf(now.getTime());
+  const byHour = new Map<number, number>([[nowHour, current]]);
+  for (const row of rows) {
+    const ms = Date.parse(row.taken_at);
+    const v = countOf(row.executions);
+    if (!Number.isFinite(ms) || v === null) continue;
+    const hour = hourOf(ms);
+    if (nowHour - hour >= 720 || hour > nowHour || byHour.has(hour)) continue;
+    byHour.set(hour, v);
   }
-  const mean = values.reduce((a, b) => a + b, 0) / values.length;
-  return { mean, readings: values.length };
+  let sum7 = 0;
+  let readings7d = 0;
+  let sum30 = 0;
+  for (const [hour, v] of byHour) {
+    sum30 += v;
+    if (nowHour - hour < 168) {
+      sum7 += v;
+      readings7d += 1;
+    }
+  }
+  return {
+    mean7d: sum7 / readings7d,
+    readings7d,
+    total30d: sum30 / 24,
+    hours30d: byHour.size,
+  };
 }
 
 async function sendCapacityEmail(toAlert: Finding[], all: Finding[]): Promise<boolean> {

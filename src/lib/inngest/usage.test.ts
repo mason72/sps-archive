@@ -40,5 +40,8 @@ describe("parseUsageResponse", () => {
     expect(() =>
       parseUsageResponse({ data: { columns: real.data.columns, rows: [{ values: [Number.NaN, 3] }] } })
     ).toThrow(/not a count/);
+    expect(() =>
+      parseUsageResponse({ data: { columns: real.data.columns, rows: [{ values: ["", 3] }] } })
+    ).toThrow(/not a count/);
   });
 });

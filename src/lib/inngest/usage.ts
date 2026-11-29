@@ -20,8 +20,8 @@
  *     2026-11-29 it read 220 runs + 271 step attempts for the 24 hours before
  *     (~15,000 a month at that pace; the cron baseline).
  *   - The free plan keeps 24 hours of history, so 24 hours is the only window
- *     every plan can answer. The month-long view is built from the hourly
- *     readings kept in `capacity_snapshots`.
+ *     every plan can answer. The 7-day pace and 30-day total are built from
+ *     the hourly readings kept in `capacity_snapshots`.
  *
  * Authenticates with INNGEST_SIGNING_KEY, like rest.ts. Throws when it cannot
  * read, so the caller can say "could not look" rather than "nothing used".
@@ -64,7 +64,8 @@ export function parseUsageResponse(body: InsightsResponse): InngestUsageReading 
     const i = columns.indexOf(name);
     if (i < 0) throw new Error(`Inngest Insights result has no ${name} column`);
     const raw = values[i];
-    const v = typeof raw === "string" ? Number(raw) : raw;
+    // A blank string would be Number("") = 0, a silent zero; only digits count.
+    const v = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
     if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
       throw new Error(`Inngest Insights ${name} is not a count: ${String(raw)}`);
     }
