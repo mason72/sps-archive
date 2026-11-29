@@ -1,5 +1,6 @@
 import { NonRetriableError } from "inngest";
 import { inngest } from "./client";
+import { skipCronOutsideProduction } from "./runtime";
 import { createServiceClient } from "@/lib/supabase/server";
 import { describeError, reportSystemError } from "@/lib/monitoring/report";
 import {
@@ -413,6 +414,8 @@ export const spsPullWatchdog = inngest.createFunction(
   // :03 :18 :33 :48 — off the ai-index sweep (:07/:37) and the digest (:00/:30).
   [{ cron: "3,18,33,48 * * * *" }, { event: "sps/pull-watchdog.run" }],
   async ({ step }) => {
+    const skip = skipCronOutsideProduction("sps-pull-watchdog");
+    if (skip) return skip;
     const verdicts = await step.run("inspect", async () => {
       const supabase = createServiceClient();
       const { data, error } = await supabase
