@@ -97,6 +97,7 @@ export const THRESHOLDS = {
   inngestCritical: 0.9,
   inngestDayWarn: 0.1,
   inngestDayCritical: 0.3,
+  inngestPaceMinReadings: 72,
 } as const;
 
 export interface CapacityReading {
@@ -389,12 +390,13 @@ export function assessCapacity(
   } else if (snapshot.inngest) {
     const quota = INNGEST_PLAN.monthlyExecutions;
     const day = snapshot.inngest.executions_24h;
-    // No history (first hour after deploy, or it could not be read): no pace
-    // is claimed from one day; the day thresholds still apply.
+    // A pace needs 3 days of hourly readings: one rolling day x 30 is not a
+    // pace (and the 24-hour thresholds already judge one day). Until then, and
+    // when the history could not be read, only the 24-hour rules apply.
     const h = options.inngestHistory ?? { mean7d: day, readings7d: 1, total30d: day, hours30d: 1 };
     const pace = h.mean7d * 30;
     const usedRatio = h.total30d / quota;
-    const paceRatio = options.inngestHistory ? pace / quota : 0;
+    const paceRatio = h.readings7d >= T.inngestPaceMinReadings ? pace / quota : 0;
     const dayRatio = day / quota;
     const critical =
       usedRatio >= T.inngestCritical ||
@@ -404,12 +406,32 @@ export function assessCapacity(
       usedRatio >= T.inngestWarn || paceRatio >= T.inngestWarn || dayRatio >= T.inngestDayWarn;
     if (critical || warn) {
       const plan = `the ${INNGEST_PLAN.name} plan's ${n(quota)}`;
-      const headline =
-        usedRatio >= T.inngestWarn
-          ? `Background jobs have used about ${n(h.total30d)} Inngest executions in 30 days, ${pct(usedRatio)} of ${plan}`
-          : paceRatio >= T.inngestWarn
-            ? `Background jobs are on pace for ${n(pace)} Inngest executions a month, ${pct(paceRatio)} of ${plan}`
-            : `Background jobs used ${n(day)} Inngest executions in the last 24 hours, ${pct(dayRatio)} of ${plan} for a month`;
+      // The headline names the reading that set the severity.
+      const causes = [
+        {
+          hit: (c: number) => usedRatio >= c,
+          text: `Background jobs have used about ${n(h.total30d)} Inngest executions in 30 days, ${pct(usedRatio)} of ${plan}`,
+          critical: T.inngestCritical,
+          warn: T.inngestWarn,
+        },
+        {
+          hit: (c: number) => dayRatio >= c,
+          text: `Background jobs used ${n(day)} Inngest executions in the last 24 hours, ${pct(dayRatio)} of ${plan} for a month`,
+          critical: T.inngestDayCritical,
+          warn: T.inngestDayWarn,
+        },
+        {
+          hit: (c: number) => paceRatio >= c,
+          text: `Background jobs are on pace for ${n(pace)} Inngest executions a month, ${pct(paceRatio)} of ${plan}`,
+          critical: T.inngestCritical,
+          warn: T.inngestWarn,
+        },
+      ];
+      const headline = (
+        causes.find((c) => c.hit(c.critical)) ??
+        causes.find((c) => c.hit(c.warn)) ??
+        causes[0]
+      ).text;
       findings.push({
         key: "inngest-executions",
         severity: critical ? "critical" : "warn",
@@ -657,25 +679,27 @@ async function readInngestHistory(
 ): Promise<{ history: InngestHistory | null; error: string | null }> {
   const now = new Date();
   const since = new Date(now.getTime() - 30 * 24 * 3_600_000).toISOString();
-  const { data, error } = await supabase
-    .from("capacity_snapshots")
-    .select("taken_at, executions:data->inngest->executions_24h")
-    .gte("taken_at", since)
-    // ->> is SQL NULL for a missing value or a failed read (stored as null);
-    // -> would be a JSON null and pass this filter.
-    .not("data->inngest->>executions_24h", "is", null)
-    .order("taken_at", { ascending: false })
-    // 30 days of hourly readings is 720; PostgREST caps a response at 1,000.
-    .limit(1000);
-  if (error) return { history: null, error: `capacity_snapshots (inngest): ${error.message}` };
-  return {
-    history: summarizeInngestHistory(
-      (data ?? []) as Array<{ taken_at: string; executions: unknown }>,
-      current,
-      now
-    ),
-    error: null,
-  };
+  // 30 days of hourly readings is 720, but manual runs and retries add rows
+  // and PostgREST caps a response at 1,000, so page. Ordered by taken_at and
+  // then id, so pages neither overlap nor skip.
+  const PAGE = 1000;
+  const rows: Array<{ taken_at: string; executions: unknown }> = [];
+  for (let page = 0; page < 5; page++) {
+    const { data, error } = await supabase
+      .from("capacity_snapshots")
+      .select("taken_at, executions:data->inngest->executions_24h")
+      .gte("taken_at", since)
+      // ->> is SQL NULL for a missing value or a failed read (stored as null);
+      // -> would be a JSON null and pass this filter.
+      .not("data->inngest->>executions_24h", "is", null)
+      .order("taken_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(page * PAGE, page * PAGE + PAGE - 1);
+    if (error) return { history: null, error: `capacity_snapshots (inngest): ${error.message}` };
+    rows.push(...((data ?? []) as Array<{ taken_at: string; executions: unknown }>));
+    if ((data ?? []).length < PAGE) break;
+  }
+  return { history: summarizeInngestHistory(rows, current, now), error: null };
 }
 
 /** A stored count, or null when it is not a whole non-negative number. */

@@ -436,7 +436,7 @@ three things against the plan quota (`INNGEST_PLAN`): what the **last 30 days al
 summed, / 24, so a big week stays counted after it ends), the **7-day pace** (x30), and the **last 24 hours** alone.
 Finding `inngest-executions`: warn at 70% of the quota on the 30-day total or the pace, or when one day spends 10%;
 critical at 90%, or when one day spends 30% (a runaway). Finding `inngest-unreadable`: the read failed, so nothing is
-watching. The 30-day total reads low until 30 days of readings exist (the detail says how many hours it has). By
+watching. The pace is claimed only after 3 days of hourly readings, and the 30-day total reads low until 30 days exist (the detail says how many hours it has); until then the 24-hour rules carry it. By
 hand: `npx tsx scripts/capacity-check.ts` prints the `Inngest, 24h` line.
 - It counts step ATTEMPTS, so retries count; Inngest's pricing page does not say whether retries are billed, so the
   reading may run a little high. It has not yet been compared with the Billing page's number: do that once and note

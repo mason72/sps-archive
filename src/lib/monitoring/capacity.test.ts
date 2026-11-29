@@ -250,6 +250,24 @@ describe("Inngest executions (free plan since 2026-11-29: 50,000 a month, then e
     expect(keys(run(400))).toEqual([]);
   });
 
+  it("claims no pace until there are 3 days of hourly readings", () => {
+    const thin = (readings7d: number) =>
+      assessCapacity(
+        { capacity: healthy, backlog: quietBacklog, inngest: usage(1200), errors: [] },
+        { now: NOW, inngestHistory: { mean7d: 1200, readings7d, total30d: 1200, hours30d: readings7d } }
+      );
+    expect(keys(thin(1))).toEqual([]);
+    expect(keys(thin(71))).toEqual([]);
+    expect(keys(thin(72))).toEqual(["inngest-executions:warn"]);
+  });
+
+  it("the headline names the reading that made it critical", () => {
+    // 30 days at 75% (a warning) and the last day at 35% of the month (critical).
+    const f = run(17_500, { mean7d: 1000, total30d: 37_500 });
+    expect(keys(f)).toEqual(["inngest-executions:critical"]);
+    expect(f[0].headline).toContain("last 24 hours");
+  });
+
   it("names the upgrade as the action", () => {
     expect(run(1600, { mean7d: 1500 })[0].action).toMatch(/Upgrade the Inngest account to Pro/);
   });
