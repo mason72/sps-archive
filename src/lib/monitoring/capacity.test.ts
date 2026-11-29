@@ -3,6 +3,7 @@ import {
   assessCapacity,
   computeSizeFor,
   findingsToAlert,
+  readsInngestUsage,
   summarizeInngestHistory,
   type BacklogReading,
   type CapacityReading,
@@ -301,6 +302,18 @@ describe("summarizeInngestHistory", () => {
     });
   });
 
+  it("keeps the HIGHEST reading in an hour, so a preview's 0 cannot hide production's count", () => {
+    // Measured 2026-11-29: production wrote 491 at :23:04, a preview wrote 0 at :23:08.
+    const rows = [
+      { taken_at: at(1), executions: 0 },
+      { taken_at: at(1.05), executions: 491 },
+    ];
+    const h = summarizeInngestHistory(rows, 491, now);
+    expect(h.mean7d).toBe(491);
+    // And the current reading does not lose to a stored 0 in its own hour.
+    expect(summarizeInngestHistory([{ taken_at: at(0.1), executions: 0 }], 491, now).mean7d).toBe(491);
+  });
+
   it("keeps one reading per hour, so a doubled cron does not double the total", () => {
     const rows = [
       { taken_at: at(1), executions: 480 },
@@ -336,5 +349,15 @@ describe("summarizeInngestHistory", () => {
       total30d: 700 / 24,
       hours30d: 1,
     });
+  });
+});
+
+describe("readsInngestUsage", () => {
+  it("production and local runs read; a preview deployment does not", () => {
+    expect(readsInngestUsage("production")).toBe(true);
+    expect(readsInngestUsage(undefined)).toBe(true);
+    expect(readsInngestUsage("")).toBe(true);
+    expect(readsInngestUsage("preview")).toBe(false);
+    expect(readsInngestUsage("development")).toBe(false);
   });
 });
