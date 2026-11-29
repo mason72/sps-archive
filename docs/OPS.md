@@ -464,7 +464,7 @@ Every cron handler now calls `skipCronOutsideProduction("<id>")` first (`src/lib
 `VERCEL_ENV === "production"`, returns `{skipped: "non-production"}` with one log line before any step. An unset
 `VERCEL_ENV` (a local `inngest dev`, whose `.env.local` is production) is NOT production. To run a cron outside
 production on purpose, set `INNGEST_RUN_CRONS_OUTSIDE_PRODUCTION=true` (never on Vercel's Preview environment). A
-source-scan test in `runtime.test.ts` fails if a cron is added without the guard. The guard runs for the crons'
+test in `runtime.test.ts` runs every registered cron as a preview would and fails if any touches a step. The guard runs for the crons'
 manual events too (`ops/capacity.run` etc.), so a manual run against a preview is skipped as well.
 - **Not covered: event-triggered functions.** A preview still runs its own event functions against production when
   something in the preview sends an event: an upload or retry in the preview UI (`process-uploaded-image`/`-video`),
