@@ -50,7 +50,11 @@ export const processUploadedImage = inngest.createFunction(
   {
     id: "process-uploaded-image",
     retries: 3,
-    concurrency: { limit: 5 },
+    // 3, not 5 (2026-11-29): the Inngest account moved to the FREE plan, whose
+    // limit is 5 concurrent steps for the WHOLE account. At 5, a repair
+    // fan-out over a big gallery held every slot and queued the crons,
+    // watchdogs and alarms behind it. 3 leaves 2 slots for everything else.
+    concurrency: { limit: 3 },
   },
   { event: "image/uploaded" },
   async ({ event, step }) => {

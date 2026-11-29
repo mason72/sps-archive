@@ -17,7 +17,10 @@
  *   - how full the machine is (vector indexes against memory, data against the
  *     size Supabase recommends for the compute size, connections),
  *   - whether the database is cancelling queries,
- *   - whether the AI lane is alive and gaining on its backlog.
+ *   - whether the AI lane is alive and gaining on its backlog,
+ *   - whether background jobs are on pace to spend the Inngest plan's monthly
+ *     executions (added 2026-11-29 with the move to the free plan, where the
+ *     quota PAUSES every background function, these alarms included).
  *
  * What it cannot see: DISK. Free disk space is not readable from SQL, and the
  * app holds no Supabase management token. Supabase grows the disk by itself at
@@ -25,6 +28,11 @@
  * limit here that already scales without a person.
  */
 import type { createServiceClient } from "@/lib/supabase/server";
+import {
+  INNGEST_PLAN,
+  readInngestUsage,
+  type InngestUsageReading,
+} from "@/lib/inngest/usage";
 
 type SupabaseDB = ReturnType<typeof createServiceClient>;
 
@@ -63,6 +71,13 @@ export type ComputeSize = (typeof COMPUTE_SIZES)[number];
  *   timeouts: an ordinary 6 hours has 0 to 3; the incident ran at ~125.
  *   backlog: the lane clears a normal shoot in under an hour, so a week of
  *     work waiting means the lane has lost to its inflow.
+ *   inngest: the free plan pauses everything at its monthly quota, and an
+ *     upgrade is a few minutes in the dashboard, so warn at 70% and go critical
+ *     at 90% of the quota, judged three ways: what the last 30 days already
+ *     spent (a big week stays counted after it ends), the 7-day pace, and the
+ *     last 24 hours alone (a tenth of the month in one day is a bulk job or a
+ *     loop and warns; three tenths is critical, before the averages catch up).
+ *     Baseline measured 2026-11-29: ~490 a day (the crons), ~15,000 a month.
  */
 export const THRESHOLDS = {
   vectorMemoryWarn: 0.6,
@@ -78,6 +93,11 @@ export const THRESHOLDS = {
   backlogStalledHours: 3,
   backlogSlowPhotos: 20_000,
   backlogSlowDays: 7,
+  inngestWarn: 0.7,
+  inngestCritical: 0.9,
+  inngestDayWarn: 0.1,
+  inngestDayCritical: 0.3,
+  inngestPaceMinReadings: 72,
 } as const;
 
 export interface CapacityReading {
@@ -102,6 +122,11 @@ export interface BacklogReading {
 export interface CapacitySnapshot {
   capacity: CapacityReading | null;
   backlog: BacklogReading | null;
+  /**
+   * Inngest executions in the last 24 hours. null = the read failed (a
+   * finding); absent = not read at all (callers that only test the database).
+   */
+  inngest?: InngestUsageReading | null;
   /** Why a reading is missing. A reading that could not be taken is a finding. */
   errors: string[];
 }
@@ -179,6 +204,11 @@ export interface AssessOptions {
   earlierBacklogPhotos?: number | null;
   /** Set when the stored readings could not be read at all. */
   historyError?: string | null;
+  /**
+   * The stored `inngest.executions_24h` readings, summarized
+   * (summarizeInngestHistory). Without it only the 24-hour thresholds apply.
+   */
+  inngestHistory?: InngestHistory | null;
 }
 
 /** Turn one reading into the list of things worth telling a person. Pure. */
@@ -344,6 +374,84 @@ export function assessCapacity(
     }
   }
 
+  if (snapshot.inngest === null) {
+    findings.push({
+      key: "inngest-unreadable",
+      severity: "warn",
+      headline: "The capacity check could not read how many Inngest executions were used",
+      detail:
+        snapshot.errors.filter((e) => e.startsWith("inngest")).join(" | ") || "no reading returned",
+      action:
+        "Until this clears, nothing warns before the Inngest free plan's monthly quota pauses " +
+        "every background job. Check the usage on the Inngest dashboard's Billing page, then " +
+        "the Insights API (src/lib/inngest/usage.ts): a 401 or 403 means the signing key or the " +
+        "plan no longer allows it.",
+    });
+  } else if (snapshot.inngest) {
+    const quota = INNGEST_PLAN.monthlyExecutions;
+    const day = snapshot.inngest.executions_24h;
+    // A pace needs 3 days of hourly readings: one rolling day x 30 is not a
+    // pace (and the 24-hour thresholds already judge one day). Until then, and
+    // when the history could not be read, only the 24-hour rules apply.
+    const h = options.inngestHistory ?? { mean7d: day, readings7d: 1, total30d: day, hours30d: 1 };
+    const pace = h.mean7d * 30;
+    const usedRatio = h.total30d / quota;
+    const paceRatio = h.readings7d >= T.inngestPaceMinReadings ? pace / quota : 0;
+    const dayRatio = day / quota;
+    const critical =
+      usedRatio >= T.inngestCritical ||
+      paceRatio >= T.inngestCritical ||
+      dayRatio >= T.inngestDayCritical;
+    const warn =
+      usedRatio >= T.inngestWarn || paceRatio >= T.inngestWarn || dayRatio >= T.inngestDayWarn;
+    if (critical || warn) {
+      const plan = `the ${INNGEST_PLAN.name} plan's ${n(quota)}`;
+      // The headline names the reading that set the severity.
+      const causes = [
+        {
+          hit: (c: number) => usedRatio >= c,
+          text: `Background jobs have used about ${n(h.total30d)} Inngest executions in 30 days, ${pct(usedRatio)} of ${plan}`,
+          critical: T.inngestCritical,
+          warn: T.inngestWarn,
+        },
+        {
+          hit: (c: number) => dayRatio >= c,
+          text: `Background jobs used ${n(day)} Inngest executions in the last 24 hours, ${pct(dayRatio)} of ${plan} for a month`,
+          critical: T.inngestDayCritical,
+          warn: T.inngestDayWarn,
+        },
+        {
+          hit: (c: number) => paceRatio >= c,
+          text: `Background jobs are on pace for ${n(pace)} Inngest executions a month, ${pct(paceRatio)} of ${plan}`,
+          critical: T.inngestCritical,
+          warn: T.inngestWarn,
+        },
+      ];
+      const headline = (
+        causes.find((c) => c.hit(c.critical)) ??
+        causes.find((c) => c.hit(c.warn)) ??
+        causes[0]
+      ).text;
+      findings.push({
+        key: "inngest-executions",
+        severity: critical ? "critical" : "warn",
+        headline,
+        detail:
+          `${n(day)} in the last 24 hours (${n(snapshot.inngest.runs_24h)} runs + ` +
+          `${n(snapshot.inngest.step_attempts_24h)} step attempts); ${n(h.mean7d)} a day on ` +
+          `average over the last 7 days (${h.readings7d} hourly reading${h.readings7d === 1 ? "" : "s"}); ` +
+          `about ${n(h.total30d)} in the last 30 days (from ${h.hours30d} of 720 hours of readings). ` +
+          `A normal day is about 500. At ${n(quota)} in a month Inngest PAUSES every background ` +
+          `job, these alarms included, until the plan is upgraded.`,
+        action:
+          "Upgrade the Inngest account to Pro before the quota runs out (Inngest dashboard, " +
+          "Billing: $99/month for 1M executions; docs/OPS.md, Inngest plan). If a bulk ingest " +
+          "or an SPS/Pixieset pull is running, that is the cause: upgrade, then let it finish. " +
+          "If nothing big is running, look for a loop in the dashboard's Runs view.",
+      });
+    }
+  }
+
   if (options.historyError) {
     findings.push({
       key: "history-unreadable",
@@ -390,7 +498,14 @@ export async function readCapacity(supabase: SupabaseDB): Promise<CapacitySnapsh
     errors.push(`ai_backlog_snapshot: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  return { capacity, backlog, errors };
+  let inngest: InngestUsageReading | null = null;
+  try {
+    inngest = await readInngestUsage();
+  } catch (err) {
+    errors.push(`inngest usage: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  return { capacity, backlog, inngest, errors };
 }
 
 /** How long a finding stays quiet after it has been emailed, unless it worsens. */
@@ -430,10 +545,15 @@ export async function runCapacityCheck(
   const notify = options.notify ?? true;
   const snapshot = await readCapacity(supabase);
   const earlier = await earlierBacklog(supabase);
+  const inngestHistory = snapshot.inngest
+    ? await readInngestHistory(supabase, snapshot.inngest.executions_24h)
+    : { history: null, error: null };
+  const historyError = [earlier.error, inngestHistory.error].filter(Boolean).join(" | ") || null;
   const findings = assessCapacity(snapshot, {
     aiEnabled: options.aiEnabled,
     earlierBacklogPhotos: earlier.photos,
-    historyError: earlier.error,
+    historyError,
+    inngestHistory: inngestHistory.history,
   });
   if (!notify) return { findings, alerted: [], emailed: false, snapshot };
 
@@ -536,6 +656,96 @@ async function earlierBacklog(
   // PostgREST hands a jsonb number back as a number; accept a numeric string too.
   const value = typeof photos === "string" ? Number(photos) : photos;
   return { photos: typeof value === "number" && Number.isFinite(value) ? value : null, error: null };
+}
+
+export interface InngestHistory {
+  /** Average day over the last 7 days (mean of rolling-24-hour readings). */
+  mean7d: number;
+  readings7d: number;
+  /** Executions in the last 30 days, approximately: one reading per hour, summed, / 24. */
+  total30d: number;
+  /** How many of the 720 hours had a reading; fewer means total30d reads low. */
+  hours30d: number;
+}
+
+/**
+ * Read the stored readings and summarize them. A read that fails returns an
+ * error (it becomes the history-unreadable finding) and the check judges from
+ * the current reading alone.
+ */
+async function readInngestHistory(
+  supabase: SupabaseDB,
+  current: number
+): Promise<{ history: InngestHistory | null; error: string | null }> {
+  const now = new Date();
+  const since = new Date(now.getTime() - 30 * 24 * 3_600_000).toISOString();
+  // 30 days of hourly readings is 720, but manual runs and retries add rows
+  // and PostgREST caps a response at 1,000, so page. Ordered by taken_at and
+  // then id, so pages neither overlap nor skip.
+  const PAGE = 1000;
+  const rows: Array<{ taken_at: string; executions: unknown }> = [];
+  for (let page = 0; page < 5; page++) {
+    const { data, error } = await supabase
+      .from("capacity_snapshots")
+      .select("taken_at, executions:data->inngest->executions_24h")
+      .gte("taken_at", since)
+      // ->> is SQL NULL for a missing value or a failed read (stored as null);
+      // -> would be a JSON null and pass this filter.
+      .not("data->inngest->>executions_24h", "is", null)
+      .order("taken_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(page * PAGE, page * PAGE + PAGE - 1);
+    if (error) return { history: null, error: `capacity_snapshots (inngest): ${error.message}` };
+    rows.push(...((data ?? []) as Array<{ taken_at: string; executions: unknown }>));
+    if ((data ?? []).length < PAGE) break;
+  }
+  return { history: summarizeInngestHistory(rows, current, now), error: null };
+}
+
+/** A stored count, or null when it is not a whole non-negative number. */
+function countOf(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isInteger(raw) && raw >= 0 ? raw : null;
+  if (typeof raw === "string" && /^\d+$/.test(raw)) return Number(raw);
+  return null;
+}
+
+/**
+ * Summarize hourly rolling-24-hour readings. One reading per clock hour (the
+ * newest in it; the current reading owns the current hour), so a doubled cron
+ * does not double the total. Pure.
+ */
+export function summarizeInngestHistory(
+  rows: Array<{ taken_at: string; executions: unknown }>,
+  current: number,
+  now: Date
+): InngestHistory {
+  const hourOf = (ms: number) => Math.floor(ms / 3_600_000);
+  const nowHour = hourOf(now.getTime());
+  const byHour = new Map<number, number>([[nowHour, current]]);
+  for (const row of rows) {
+    const ms = Date.parse(row.taken_at);
+    const v = countOf(row.executions);
+    if (!Number.isFinite(ms) || v === null) continue;
+    const hour = hourOf(ms);
+    if (nowHour - hour >= 720 || hour > nowHour || byHour.has(hour)) continue;
+    byHour.set(hour, v);
+  }
+  let sum7 = 0;
+  let readings7d = 0;
+  let sum30 = 0;
+  for (const [hour, v] of byHour) {
+    sum30 += v;
+    if (nowHour - hour < 168) {
+      sum7 += v;
+      readings7d += 1;
+    }
+  }
+  return {
+    mean7d: sum7 / readings7d,
+    readings7d,
+    total30d: sum30 / 24,
+    hours30d: byHour.size,
+  };
 }
 
 async function sendCapacityEmail(toAlert: Finding[], all: Finding[]): Promise<boolean> {

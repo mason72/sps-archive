@@ -3,6 +3,7 @@ import {
   assessCapacity,
   computeSizeFor,
   findingsToAlert,
+  summarizeInngestHistory,
   type BacklogReading,
   type CapacityReading,
   type Finding,
@@ -186,5 +187,154 @@ describe("findingsToAlert", () => {
 
   it("sends again when a warning becomes critical", () => {
     expect(findingsToAlert([f("db-size", "critical")], new Map([["db-size", "warn"]]))).toHaveLength(1);
+  });
+});
+
+describe("Inngest executions (free plan since 2026-11-29: 50,000 a month, then everything pauses)", () => {
+  const usage = (executions: number) => ({
+    runs_24h: Math.floor(executions / 2),
+    step_attempts_24h: executions - Math.floor(executions / 2),
+    executions_24h: executions,
+  });
+  const run = (
+    executions: number | null,
+    history?: { mean7d: number; total30d?: number }
+  ) =>
+    assessCapacity(
+      {
+        capacity: healthy,
+        backlog: quietBacklog,
+        inngest: executions === null ? null : usage(executions),
+        errors: executions === null ? ["inngest usage: Inngest Insights HTTP 403"] : [],
+      },
+      {
+        now: NOW,
+        inngestHistory: history && {
+          mean7d: history.mean7d,
+          readings7d: 168,
+          total30d: history.total30d ?? history.mean7d * 30,
+          hours30d: 720,
+        },
+      }
+    );
+
+  it("says nothing at the measured cron baseline (491 on 2026-11-29)", () => {
+    expect(run(491, { mean7d: 495 })).toEqual([]);
+  });
+
+  it("warns at 70% of the month on the 7-day pace, critical at 90%", () => {
+    // 35,000 / 30 = 1,167 a day; 45,000 / 30 = 1,500 a day.
+    expect(keys(run(1200, { mean7d: 1166, total30d: 15_000 }))).toEqual([]);
+    expect(keys(run(1200, { mean7d: 1167, total30d: 15_000 }))).toEqual(["inngest-executions:warn"]);
+    expect(keys(run(1600, { mean7d: 1500, total30d: 15_000 }))).toEqual(["inngest-executions:critical"]);
+  });
+
+  it("remembers a big week after it ends: the 30-day total alone warns, then goes critical", () => {
+    // Review scenario: 40,000 spent early in the month, the 7-day pace back at baseline.
+    const f = run(500, { mean7d: 500, total30d: 40_000 });
+    expect(keys(f)).toEqual(["inngest-executions:warn"]);
+    expect(f[0].headline).toContain("in 30 days");
+    expect(keys(run(500, { mean7d: 500, total30d: 45_000 }))).toEqual(["inngest-executions:critical"]);
+  });
+
+  it("warns on one day that spends a tenth of the month, critical at three tenths", () => {
+    const f = run(5000, { mean7d: 1000, total30d: 15_000 });
+    expect(keys(f)).toEqual(["inngest-executions:warn"]);
+    expect(f[0].headline).toContain("last 24 hours");
+    expect(keys(run(4999, { mean7d: 1000, total30d: 15_000 }))).toEqual([]);
+    expect(keys(run(15_000, { mean7d: 1000, total30d: 15_000 }))).toEqual(["inngest-executions:critical"]);
+  });
+
+  it("judges from today alone when there is no history", () => {
+    expect(keys(run(5000))).toEqual(["inngest-executions:warn"]);
+    expect(keys(run(400))).toEqual([]);
+  });
+
+  it("claims no pace until there are 3 days of hourly readings", () => {
+    const thin = (readings7d: number) =>
+      assessCapacity(
+        { capacity: healthy, backlog: quietBacklog, inngest: usage(1200), errors: [] },
+        { now: NOW, inngestHistory: { mean7d: 1200, readings7d, total30d: 1200, hours30d: readings7d } }
+      );
+    expect(keys(thin(1))).toEqual([]);
+    expect(keys(thin(71))).toEqual([]);
+    expect(keys(thin(72))).toEqual(["inngest-executions:warn"]);
+  });
+
+  it("the headline names the reading that made it critical", () => {
+    // 30 days at 75% (a warning) and the last day at 35% of the month (critical).
+    const f = run(17_500, { mean7d: 1000, total30d: 37_500 });
+    expect(keys(f)).toEqual(["inngest-executions:critical"]);
+    expect(f[0].headline).toContain("last 24 hours");
+  });
+
+  it("names the upgrade as the action", () => {
+    expect(run(1600, { mean7d: 1500 })[0].action).toMatch(/Upgrade the Inngest account to Pro/);
+  });
+
+  it("a read that failed is a finding, never a quiet zero", () => {
+    const f = run(null);
+    expect(keys(f)).toEqual(["inngest-unreadable:warn"]);
+    expect(f[0].detail).toContain("403");
+  });
+
+  it("a snapshot without the field (database-only callers) is not a finding", () => {
+    expect(assess(healthy, quietBacklog)).toEqual([]);
+  });
+});
+
+describe("summarizeInngestHistory", () => {
+  const now = new Date("2026-11-29T22:30:00Z");
+  const at = (hoursAgo: number) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
+
+  it("averages the last 7 days and sums 30 days of hourly readings / 24", () => {
+    const rows = [
+      { taken_at: at(1), executions: 400 },
+      { taken_at: at(2), executions: 600 },
+      { taken_at: at(200), executions: 2400 }, // older than 7 days, inside 30
+    ];
+    expect(summarizeInngestHistory(rows, 500, now)).toEqual({
+      mean7d: 500,
+      readings7d: 3,
+      total30d: (500 + 400 + 600 + 2400) / 24,
+      hours30d: 4,
+    });
+  });
+
+  it("keeps one reading per hour, so a doubled cron does not double the total", () => {
+    const rows = [
+      { taken_at: at(1), executions: 480 },
+      { taken_at: at(1.1), executions: 480 },
+    ];
+    const h = summarizeInngestHistory(rows, 480, now);
+    expect(h.hours30d).toBe(2);
+    expect(h.total30d).toBe(40);
+  });
+
+  it("skips values that are not counts, blank strings included, and drops readings past 30 days", () => {
+    const rows = [
+      { taken_at: at(1), executions: null },
+      { taken_at: at(2), executions: "" },
+      { taken_at: at(3), executions: -1 },
+      { taken_at: at(4), executions: 1.5 },
+      { taken_at: at(5), executions: "300" },
+      { taken_at: at(800), executions: 9999 },
+      { taken_at: "not a date", executions: 5 },
+    ];
+    expect(summarizeInngestHistory(rows, 500, now)).toEqual({
+      mean7d: 400,
+      readings7d: 2,
+      total30d: 800 / 24,
+      hours30d: 2,
+    });
+  });
+
+  it("with no history it is the current reading", () => {
+    expect(summarizeInngestHistory([], 700, now)).toEqual({
+      mean7d: 700,
+      readings7d: 1,
+      total30d: 700 / 24,
+      hours30d: 1,
+    });
   });
 });

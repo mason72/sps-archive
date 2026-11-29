@@ -7,6 +7,7 @@ Generic workflow, shipping, collaboration, and design rules are **global** (`~/.
 ## Quick Reference
 
 - **Stack:** Next.js 16 (supported until 2027-10-21), React 19, TypeScript, Tailwind CSS 4, Supabase (pgvector), Cloudflare R2, Modal GPU, Inngest
+- **Inngest is on the FREE plan since 2026-11-29**: 5 concurrent steps for the whole account, 50k executions/month, and at the quota EVERY background job pauses (crons and alarms too). **Upgrade to Pro before any bulk ingest** (the 42-collection Pixieset re-pull, big SPS pulls, re-indexes). The hourly capacity check warns on pace (`inngest-executions`); plan, limits, how to upgrade: `docs/OPS.md` "Inngest plan"
 - **Docs:** `docs/PRD.md` (product), `docs/TECHNICAL.md` (technical), `docs/OPS.md` (alpha access, metering, /ops, crons — read before touching auth/ops/usage), `docs/SESSION-HANDOFF.md` (handoff prompt)
 - **Brand:** Elephant pixel-mosaic logo, Libre Baskerville wordmark, Playfair Display headlines, Inter body, stone/white palette with emerald accent
 
@@ -55,6 +56,7 @@ npm run lint         # ESLint
 npm run db:gen-types # Regenerate Supabase types
 npx tsx scripts/capacity-check.ts  # FIRST when anything is slow, stuck or timing out: is the database big enough, is the AI lane keeping up (read-only; docs/OPS.md "Capacity")
 npm run typecheck    # tsc --noEmit on the WORKING tree; ~3s warm, includes scripts/ (no route types, no lint)
+# CI (.github/workflows/ci.yml, since 2026-11-29): every PR and push to main runs vitest, next typegen + tsc --noEmit, and lint (errors only) on Node 24. A PR merges only when it is green.
 npm run hooks:install # once per clone: points core.hooksPath at scripts/git-hooks (pre-push type-checks + lints the PUSHED commit)
 ~/.venvs/modal-cli/bin/modal deploy modal/ai_pipeline.py  # Deploy AI pipeline (CLI lives in this venv)
 ```

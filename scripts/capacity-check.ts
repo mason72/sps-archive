@@ -53,6 +53,10 @@ async function main() {
     console.log(`Indexed, 24h       ${b.indexed_24h.toLocaleString("en-US")}  (${days} days to clear at that pace)`);
     console.log(`Last indexed       ${b.newest_indexed_at ?? "never"}`);
   }
+  if (snapshot.inngest) {
+    const i = snapshot.inngest;
+    console.log(`Inngest, 24h       ${i.executions_24h.toLocaleString("en-US")} executions (${i.runs_24h} runs + ${i.step_attempts_24h} step attempts); x30 = ${(i.executions_24h * 30).toLocaleString("en-US")}/month against the plan's quota`);
+  }
   for (const e of snapshot.errors) console.log(`COULD NOT READ     ${e}`);
 
   console.log("");

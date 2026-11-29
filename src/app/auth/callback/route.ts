@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import { safeRedirectPath } from "@/lib/auth/safe-redirect";
 
 /**
  * GET /auth/callback
@@ -13,10 +14,10 @@ export async function GET(request: NextRequest) {
   const code = searchParams.get("code");
   const type = searchParams.get("type");
   // Recovery flows always go to /reset-password regardless of `next`.
-  // `next` must be a same-origin path: "https://evil.com" or "//evil.com"
-  // would bounce a freshly-authenticated user off-site (open redirect).
-  const rawNext = searchParams.get("next") || "/";
-  const safeNext = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/";
+  // `next` must be a same-origin path, or a freshly-authenticated user is
+  // bounced off-site (open redirect). The old inline check let "/\evil.com"
+  // through; safeRedirectPath has the full list.
+  const safeNext = safeRedirectPath(searchParams.get("next"));
   const next = type === "recovery" ? "/reset-password" : safeNext;
 
   if (code) {
