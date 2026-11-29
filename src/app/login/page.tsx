@@ -7,6 +7,7 @@ import { createClient, setRememberPreference } from "@/lib/supabase/client";
 import { BrandButton } from "@/components/ui/brand-button";
 import { Nav } from "@/components/layout/Nav";
 import { Footer } from "@/components/layout/Footer";
+import { safeRedirectPath } from "@/lib/auth/safe-redirect";
 
 export default function LoginPage() {
   return (
@@ -18,7 +19,8 @@ export default function LoginPage() {
 
 function LoginForm() {
   const searchParams = useSearchParams();
-  const redirect = searchParams.get("redirect") || "/";
+  // Anyone can write a ?redirect= link, so only a same-origin path survives.
+  const redirect = safeRedirectPath(searchParams.get("redirect"));
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
