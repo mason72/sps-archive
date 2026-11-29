@@ -456,5 +456,15 @@ Function concurrency limits (account cap 5 on free, steps executing code only; s
 | people-index-refresh | 1 per user |
 | favorites-digest, upload-reconciler, ai-index-sweep, zip-cleanup, usage-anomaly-daily, pricing-summary-weekly, capacity-check, scout-clip-cleanup | none (only the account cap) |
 
-Oddity seen Oct 5-7, 2026: `capacity-check` landed 48 snapshots/day instead of 24, i.e. a second registered app was
-running the crons too; check the Apps page in the Inngest dashboard if executions look doubled.
+**OPEN: Vercel preview deployments run these crons too, against the production database** (measured 2026-11-29).
+`capacity_snapshots` holds one row per hourly run, so a day should have 24: Nov 24 had 94, Nov 25 and 26 had 144
+(six runners), Nov 27 had 74, and on Nov 29 this branch's own preview wrote a row at 22:23:08, four seconds after
+production's, carrying an Inngest reading of 0 (its branch environment's signing key sees no runs). This is the same
+thing as the October oddity (48 `capacity-check` snapshots a day on Oct 5-7). Only `capacity-check` is measured,
+but nothing about it is special, so assume every cron does the same (favorites-digest, upload-reconciler,
+ai-index-sweep, zip-cleanup, r2-infrequent-access, the SPS pull watchdog, the anomaly and pricing emails), once per
+live preview, writing to production. Whether a branch environment's runs count against the account's execution
+quota is unmeasured; if they do, every open PR adds roughly the cron baseline (~490 a day). The capacity check now takes the Inngest reading only when
+`VERCEL_ENV` is production or unset (`readsInngestUsage`), and keeps the highest reading per hour so an old
+preview's 0 cannot hide production's. The real fix (previews must not run crons or must not reach the production
+database) is not done; it needs a decision. Check the Apps page in the Inngest dashboard if executions look doubled.

@@ -498,6 +498,12 @@ export async function readCapacity(supabase: SupabaseDB): Promise<CapacitySnapsh
     errors.push(`ai_backlog_snapshot: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  // PRODUCTION (or a local run, where VERCEL_ENV is unset) only. Measured
+  // 2026-11-29: Vercel preview deployments run these crons too, against the
+  // production database, with a branch environment's signing key, so their
+  // Insights reading is 0. Stored beside production's, a 0 would pull the
+  // averages down and hide a real spend. A preview takes no reading at all.
+  if (!readsInngestUsage(process.env.VERCEL_ENV)) return { capacity, backlog, errors };
   let inngest: InngestUsageReading | null = null;
   try {
     inngest = await readInngestUsage();
@@ -506,6 +512,11 @@ export async function readCapacity(supabase: SupabaseDB): Promise<CapacitySnapsh
   }
 
   return { capacity, backlog, inngest, errors };
+}
+
+/** Production and local runs read Inngest usage; previews do not (see readCapacity). Pure. */
+export function readsInngestUsage(vercelEnv: string | undefined): boolean {
+  return !vercelEnv || vercelEnv === "production";
 }
 
 /** How long a finding stays quiet after it has been emailed, unless it worsens. */
@@ -710,9 +721,11 @@ function countOf(raw: unknown): number | null {
 }
 
 /**
- * Summarize hourly rolling-24-hour readings. One reading per clock hour (the
- * newest in it; the current reading owns the current hour), so a doubled cron
- * does not double the total. Pure.
+ * Summarize hourly rolling-24-hour readings. One reading per clock hour, so a
+ * doubled cron does not double the total, and the HIGHEST in the hour: a
+ * second runner (a preview deployment, before 2026-11-29's fix) wrote 0, and
+ * keeping the newest could keep that 0. Two honest readings an hour apart are
+ * nearly equal, so the highest is also the safe direction for a warning. Pure.
  */
 export function summarizeInngestHistory(
   rows: Array<{ taken_at: string; executions: unknown }>,
@@ -727,8 +740,8 @@ export function summarizeInngestHistory(
     const v = countOf(row.executions);
     if (!Number.isFinite(ms) || v === null) continue;
     const hour = hourOf(ms);
-    if (nowHour - hour >= 720 || hour > nowHour || byHour.has(hour)) continue;
-    byHour.set(hour, v);
+    if (nowHour - hour >= 720 || hour > nowHour) continue;
+    byHour.set(hour, Math.max(byHour.get(hour) ?? 0, v));
   }
   let sum7 = 0;
   let readings7d = 0;
