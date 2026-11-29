@@ -216,6 +216,8 @@ Step 2: For each gallery (resumable, batched)
   - Log: "Imported {name} — {N} images across {M} sections"
 
 Step 3: (Optional) AI processing — only if Modal + Inngest are configured
+    ⚠️ Inngest is on the FREE plan since 2026-11-29 (50k executions/month, then EVERYTHING pauses;
+    5 concurrent steps). Upgrade to Pro before a bulk run (docs/OPS.md, "Inngest plan").
   - AI processing is DORMANT by default. /api/upload/complete only emits an
     Inngest event when INNGEST_EVENT_KEY is set, and Modal must be deployed.
   - If active: CLIP embeddings, aesthetic scoring, face detection, smart stacks
@@ -253,7 +255,8 @@ Step 4: Verification
 - [ ] Sections/sets are correctly mapped
 - [ ] Spot-check 10-20 galleries visually — images load, quality correct
 - [ ] Test filename search works on imported images
-- [ ] After the migration: downgrade Inngest from Pro to free if monthly executions are back under 50k (docs/OPS.md, Inngest plan)
+- [x] After the migration: downgrade Inngest from Pro to free (done 2026-11-29; executions were back at the ~15k/month cron baseline)
+- [ ] **Before ANY further bulk ingest (the 42-collection re-pull, 122 GB, included): upgrade Inngest to Pro first.** On free the account pauses every background job at 50k executions/month, and the October ingest spent that in days. How to upgrade, and the usage alarm: docs/OPS.md, "Inngest plan"
 - [ ] (Only if Modal/Inngest active) AI processing complete (stacks, embeddings, scores) and semantic search works
 - [ ] Back up the `pixieset-export/` folder to a second location (external drive or cloud)
 

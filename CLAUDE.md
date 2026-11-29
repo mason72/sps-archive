@@ -7,6 +7,7 @@ Generic workflow, shipping, collaboration, and design rules are **global** (`~/.
 ## Quick Reference
 
 - **Stack:** Next.js 16 (supported until 2027-10-21), React 19, TypeScript, Tailwind CSS 4, Supabase (pgvector), Cloudflare R2, Modal GPU, Inngest
+- **Inngest is on the FREE plan since 2026-11-29**: 5 concurrent steps for the whole account, 50k executions/month, and at the quota EVERY background job pauses (crons and alarms too). **Upgrade to Pro before any bulk ingest** (the 42-collection Pixieset re-pull, big SPS pulls, re-indexes). The hourly capacity check warns on pace (`inngest-executions`); plan, limits, how to upgrade: `docs/OPS.md` "Inngest plan"
 - **Docs:** `docs/PRD.md` (product), `docs/TECHNICAL.md` (technical), `docs/OPS.md` (alpha access, metering, /ops, crons — read before touching auth/ops/usage), `docs/SESSION-HANDOFF.md` (handoff prompt)
 - **Brand:** Elephant pixel-mosaic logo, Libre Baskerville wordmark, Playfair Display headlines, Inter body, stone/white palette with emerald accent
 

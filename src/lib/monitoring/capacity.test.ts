@@ -3,6 +3,7 @@ import {
   assessCapacity,
   computeSizeFor,
   findingsToAlert,
+  meanDaily,
   type BacklogReading,
   type CapacityReading,
   type Finding,
@@ -186,5 +187,74 @@ describe("findingsToAlert", () => {
 
   it("sends again when a warning becomes critical", () => {
     expect(findingsToAlert([f("db-size", "critical")], new Map([["db-size", "warn"]]))).toHaveLength(1);
+  });
+});
+
+describe("Inngest executions (free plan since 2026-11-29: 50,000 a month, then everything pauses)", () => {
+  const usage = (executions: number) => ({
+    runs_24h: Math.floor(executions / 2),
+    step_attempts_24h: executions - Math.floor(executions / 2),
+    executions_24h: executions,
+  });
+  const run = (executions: number | null, mean?: number) =>
+    assessCapacity(
+      {
+        capacity: healthy,
+        backlog: quietBacklog,
+        inngest: executions === null ? null : usage(executions),
+        errors: executions === null ? ["inngest usage: Inngest Insights HTTP 403"] : [],
+      },
+      { now: NOW, inngestDaily: mean === undefined ? undefined : { mean, readings: 168 } }
+    );
+
+  it("says nothing at the measured cron baseline (491 on 2026-11-29)", () => {
+    expect(run(491, 495)).toEqual([]);
+  });
+
+  it("warns at 70% of the month on the 7-day pace, critical at 90%", () => {
+    // 35,000 / 30 = 1,167 a day; 45,000 / 30 = 1,500 a day.
+    expect(keys(run(1200, 1166))).toEqual([]);
+    expect(keys(run(1200, 1167))).toEqual(["inngest-executions:warn"]);
+    expect(keys(run(1600, 1500))).toEqual(["inngest-executions:critical"]);
+  });
+
+  it("warns on one day that spends a tenth of the month, before the average catches up", () => {
+    const f = run(5000, 1000);
+    expect(keys(f)).toEqual(["inngest-executions:warn"]);
+    expect(f[0].headline).toContain("last 24 hours");
+    expect(keys(run(4999, 1000))).toEqual([]);
+  });
+
+  it("judges from today alone when there is no history", () => {
+    expect(keys(run(1200))).toEqual(["inngest-executions:warn"]);
+    expect(keys(run(400))).toEqual([]);
+  });
+
+  it("names the upgrade as the action", () => {
+    expect(run(1600, 1500)[0].action).toMatch(/Upgrade the Inngest account to Pro/);
+  });
+
+  it("a read that failed is a finding, never a quiet zero", () => {
+    const f = run(null);
+    expect(keys(f)).toEqual(["inngest-unreadable:warn"]);
+    expect(f[0].detail).toContain("403");
+  });
+
+  it("a snapshot without the field (database-only callers) is not a finding", () => {
+    expect(assess(healthy, quietBacklog)).toEqual([]);
+  });
+});
+
+describe("meanDaily", () => {
+  it("averages the stored readings with the current one", () => {
+    expect(meanDaily([400, 600], 500)).toEqual({ mean: 500, readings: 3 });
+  });
+
+  it("skips readings that are not counts, and accepts numeric strings", () => {
+    expect(meanDaily([null, "x", -1, 1.5, "300"], 500)).toEqual({ mean: 400, readings: 2 });
+  });
+
+  it("with no history the mean is the current reading", () => {
+    expect(meanDaily([], 700)).toEqual({ mean: 700, readings: 1 });
   });
 });

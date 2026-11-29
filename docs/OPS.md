@@ -110,6 +110,8 @@ and its cost. The alert ledger is `system_errors` rows with context
 | `ai-backlog` | 20,000+ waiting and over 7 days to clear at the last 24 h's pace | warn |
 | `unreadable` | the check itself could not read the database | critical |
 | `history-unreadable` | the check could not read `capacity_snapshots` (so `ai-stalled` is off) | warn |
+| `inngest-executions` | Inngest runs + step attempts, 24 h, averaged over 7 days of readings x 30, against the plan quota (`INNGEST_PLAN`) | 70% / 90%; warn when one day spends 10% |
+| `inngest-unreadable` | the Insights API read failed, so nothing warns before the free quota pauses everything | warn |
 
 - **Resizing** is a Management API call (or the dashboard's Compute and Disk
   page) and a restart of under two minutes; it can be stepped back down. Do it
@@ -400,12 +402,56 @@ once the migration's originals have aged in (late November 2026).
   data retrieval" line. If it is more than a few dollars, something is
   bulk-reading old originals.
 
-## Inngest plan (decided 2026-10-09)
-Inngest runs every background function in this app (AI index lane, faces, covers, zips, SPS pull + watchdog, and
-the ops crons that alarm). The free plan is 50k executions/month (an execution = one run plus one per step) and
-PAUSES everything at the quota. The Pixieset migration (1.25M photos ingested in the 30 days to 2026-10-09, fed
-through `ai-index` at ~6 executions per batch run) blew past it; Mason moved the account to Pro ($99/mo, 1M
-executions, metered overage $0.00005 each) rather than throttle the lane. Revisit when the migration finishes:
-the cron-only baseline is roughly 20k executions/month, which fits free. Oddity seen that day: `capacity-check`
-landed 48 snapshots/day on Oct 5-7 instead of 24, i.e. a second registered app was running the crons too;
-check the Apps page in the Inngest dashboard if executions look doubled.
+## Inngest plan: FREE since 2026-11-29
+
+Inngest runs every background function in this app (AI index lane, faces, covers, zips, SPS pull + watchdog, the
+repair lane, and the ops crons that alarm). **The account is on the FREE plan as of 2026-11-29** (Mason downgraded
+from Pro that day; usage had fallen back to the cron baseline). What that means:
+
+- **50,000 executions a month.** An execution is one function run plus one per step inside it (a run with five
+  `step.run` calls is six). **At the quota Inngest PAUSES everything** — crons, watchdogs, the capacity alarm, the
+  AI lane, zips, SPS pulls — until the plan is upgraded. There is no metered overage on free.
+- **5 concurrent steps for the whole account**, shared by every function. `process-uploaded-image` is capped at 3
+  (it was 5, which alone filled the account) so a repair fan-out leaves 2 slots for the rest. Function limits add up
+  to far more than 5 (see the table below), so under load most functions WAIT for a slot; nothing fails, it is slower.
+- **24 hours of run history** in the dashboard and the API (Pro keeps 7 days).
+- Measured baseline, 2026-11-29 (Inngest Insights, the 24 hours before): 220 runs + 271 step attempts = 491 a
+  day, about 15,000 a month, almost all of it the crons. The free plan fits that with room.
+
+**The rule: upgrade to Pro BEFORE starting any bulk ingest** — the 42-collection Pixieset re-pull (122 GB), a big
+SPS pull batch, a whole-archive AI re-index, or any backfill. The October migration ran ~1.25M photos through
+`ai-index` at ~6 executions per batch run and blew through 50k in days; on free the lane would then have stopped
+mid-ingest, and the alarms with it. Downgrade again once the month's executions are back near the baseline.
+
+**How to upgrade** (Mason's account; it costs money, so it is his click): Inngest dashboard → Billing (or Settings →
+Billing) → change plan to Pro (from $99/month for 1M executions, $50 per extra 1M, 100 concurrent steps). It takes
+effect at once. Then raise `process-uploaded-image` back to 5 only if the repair lane is the bottleneck. The usage
+alarm's quota lives in `INNGEST_PLAN` (`src/lib/inngest/usage.ts`): change it with the plan, or the alarm keeps
+judging against 50k.
+
+**The early warning (built 2026-11-29):** the hourly `capacity-check` reads the last 24 hours of runs + step
+attempts from Inngest's Insights API (`POST https://api.inngest.com/v2/insights/query`, signing-key auth,
+`src/lib/inngest/usage.ts`), stores it in `capacity_snapshots.data.inngest`, and averages the last 7 days of those
+readings into a monthly pace. Findings `inngest-executions` (warn at 70% of the quota on the pace, critical at 90%,
+or warn when ONE day spends a tenth of the month, i.e. a bulk job is running) and `inngest-unreadable` (the read
+failed, so nothing is watching). By hand: `npx tsx scripts/capacity-check.ts` prints the `Inngest, 24h` line.
+- It counts step ATTEMPTS, so retries count; Inngest's pricing page does not say whether retries are billed, so the
+  reading may run a little high. It has not yet been compared with the Billing page's number: do that once and note
+  the ratio here.
+- Production environment only (the signing key's). Whether Insights stays available on the free plan was not
+  verifiable before the downgrade: if `inngest-unreadable` starts firing right after it, that is the likely cause.
+
+Function concurrency limits (account cap 5 on free, steps executing code only; sleeping or waiting runs hold no slot):
+
+| Function | Limit |
+|---|---|
+| process-uploaded-image | 3 |
+| cover-raster | 3 |
+| process-uploaded-video, zip-build, auto-focal, cover-focal, ai-index, highlights-auto-fill, face-cluster, identity-scan | 2 each |
+| r2-infrequent-access, sps-pull-watchdog | 1 |
+| sps-pull | 1 per job (unbounded across jobs) |
+| people-index-refresh | 1 per user |
+| favorites-digest, upload-reconciler, ai-index-sweep, zip-cleanup, usage-anomaly-daily, pricing-summary-weekly, capacity-check, scout-clip-cleanup | none (only the account cap) |
+
+Oddity seen Oct 5-7, 2026: `capacity-check` landed 48 snapshots/day instead of 24, i.e. a second registered app was
+running the crons too; check the Apps page in the Inngest dashboard if executions look doubled.
