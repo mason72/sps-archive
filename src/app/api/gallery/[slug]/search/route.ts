@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { galleryAuthCookieName, isGalleryUnlocked } from "@/lib/gallery/password-cookie";
 import { embedTexts } from "@/lib/ai-index/embed-text";
 import { createServiceClient } from "@/lib/supabase/server";
 import { checkAuthRateLimit, clientIp } from "@/lib/security/rate-limit";
@@ -64,8 +65,8 @@ export async function GET(
     // Same gate as the gallery payload route: a protected share needs the
     // cookie set by /verify.
     if (share.password_hash) {
-      const cookie = request.cookies.get(`gallery_auth_${slug}`);
-      if (cookie?.value !== share.id) {
+      const cookie = request.cookies.get(galleryAuthCookieName(slug))?.value;
+      if (!isGalleryUnlocked(cookie, share)) {
         return NextResponse.json({ error: "Locked" }, { status: 401 });
       }
     }

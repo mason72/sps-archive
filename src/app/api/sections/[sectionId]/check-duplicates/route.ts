@@ -46,7 +46,9 @@ export async function POST(
       .eq("user_id", user!.id)
       .single();
     if (!event) {
-      return NextResponse.json({ error: "Not found" }, { status: 404 });
+      // Same answer as a missing section: a different one told a caller
+      // which section ids exist in other accounts (pilot sweep, 2026-11-29).
+      return NextResponse.json({ error: "Section not found" }, { status: 404 });
     }
 
     // Two-step (the generated types don't model the section_images→images

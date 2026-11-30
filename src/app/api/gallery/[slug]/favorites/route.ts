@@ -3,6 +3,7 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { logActivity } from "@/lib/analytics/log";
 import { reportSystemError } from "@/lib/monitoring/report";
 import { resolveShareImageScope, shareScopeIdFilter } from "@/lib/gallery/share-scope";
+import { galleryAuthCookieName, isGalleryUnlocked } from "@/lib/gallery/password-cookie";
 
 /**
  * POST /api/gallery/[slug]/favorites — Add a favorite.
@@ -36,7 +37,7 @@ export async function POST(
     // Verify share is active and allows favorites
     const { data: share, error: shareError } = await supabase
       .from("shares")
-      .select("id, allow_favorites, event_id, share_type, image_ids")
+      .select("id, allow_favorites, event_id, share_type, image_ids, password_hash")
       .eq("id", shareId)
       .eq("slug", slug)
       .eq("is_active", true)
@@ -47,6 +48,13 @@ export async function POST(
         { error: "Favorites not available for this gallery" },
         { status: 403 }
       );
+    }
+
+    // A locked gallery's favorites are behind its password like everything
+    // else in it: the share id alone (which the favorites calls carry) is not
+    // a credential.
+    if (!isGalleryUnlocked(request.cookies.get(galleryAuthCookieName(slug))?.value, share)) {
+      return NextResponse.json({ error: "Password required" }, { status: 401 });
     }
 
     // The imageId must belong to this share's event AND to what this share
@@ -151,13 +159,20 @@ export async function GET(
     // /api/events/[eventId]/favorites endpoint instead).
     const { data: share } = await supabase
       .from("shares")
-      .select("id, share_type, image_ids")
+      .select("id, share_type, image_ids, password_hash")
       .eq("id", shareId)
       .eq("slug", slug)
       .eq("is_active", true)
       .maybeSingle();
     if (!share) {
       return NextResponse.json({ favorites: [] });
+    }
+
+    // A locked gallery's favorites are behind its password like everything
+    // else in it: the share id alone (which the favorites calls carry) is not
+    // a credential.
+    if (!isGalleryUnlocked(request.cookies.get(galleryAuthCookieName(slug))?.value, share)) {
+      return NextResponse.json({ error: "Password required" }, { status: 401 });
     }
 
     const { data, error } = await supabase
@@ -221,7 +236,7 @@ export async function DELETE(
     // client's favorites (or the photographer's picks) across shares.
     const { data: share } = await supabase
       .from("shares")
-      .select("id")
+      .select("id, password_hash")
       .eq("id", shareId)
       .eq("slug", slug)
       .eq("is_active", true)
@@ -231,6 +246,13 @@ export async function DELETE(
         { error: "Favorites not available for this gallery" },
         { status: 403 }
       );
+    }
+
+    // A locked gallery's favorites are behind its password like everything
+    // else in it: the share id alone (which the favorites calls carry) is not
+    // a credential.
+    if (!isGalleryUnlocked(request.cookies.get(galleryAuthCookieName(slug))?.value, share)) {
+      return NextResponse.json({ error: "Password required" }, { status: 401 });
     }
 
     const { error } = await supabase

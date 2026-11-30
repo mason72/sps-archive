@@ -6,6 +6,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import type { User } from "@supabase/supabase-js";
 import { ACT_AS_COOKIE, decodeActAs } from "./impersonation";
+import { hasAppAccess } from "./app-access";
 
 type TypedSupabaseClient = ReturnType<typeof createServiceClient>;
 
@@ -48,6 +49,22 @@ export async function getAuthUser(): Promise<AuthResult> {
       user: null,
       supabase: createServiceClient(),
       error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+      realUser: null,
+      actingAs: false,
+    };
+  }
+
+  // An invited signup that has not finished joining has a session and no
+  // access (app-access.ts). Checked here as well as in the proxy, because
+  // this is what every API route calls.
+  if (!hasAppAccess(user)) {
+    return {
+      user: null,
+      supabase: createServiceClient(),
+      error: NextResponse.json(
+        { error: "Finish signing up first", code: "signup_incomplete" },
+        { status: 403 }
+      ),
       realUser: null,
       actingAs: false,
     };

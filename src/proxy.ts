@@ -5,6 +5,7 @@ import { createServerClient } from "@supabase/ssr";
 // not load node's crypto; the proxy runs on Node now, but keeping it to the
 // leaf module keeps the one home for the two constants.
 import { ACT_AS_COOKIE, ACT_AS_MAX_AGE } from "@/lib/auth/act-as-cookie";
+import { hasAppAccess } from "@/lib/auth/app-access";
 
 /** 400 days in seconds — max persistent cookie lifetime per RFC 6265bis */
 const PERSISTENT_MAX_AGE = 60 * 60 * 24 * 400;
@@ -21,7 +22,7 @@ const PERSISTENT_MAX_AGE = 60 * 60 * 24 * 400;
  *   localhost:3002 (dev)              → serves app routes (visit /m for marketing in dev)
  *
  * Public app routes (no auth required):
- *   /, /login, /signup, /forgot-password, /reset-password,
+ *   /, /login, /signup, /signup/confirm, /forgot-password, /reset-password,
  *   /auth/callback, /gallery/*, /api/gallery/*, /recap/*, /api/recap/*, /api/inngest,
  *   /api/stripe/webhook, /api/site/*,
  *   /api/waitlist, /api/guest-list/* (token-authenticated), /dev/*,
@@ -109,7 +110,7 @@ export async function proxy(request: NextRequest) {
   // ops traffic bounces to the app login here; is_admin is then enforced in
   // the /ops page itself (assertAdminPage) and per /api/ops route.
   if (hostname === "ops.pixeltrunk.com" && !pathname.startsWith("/api/")) {
-    if (!user) {
+    if (!user || !hasAppAccess(user)) {
       const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://app.pixeltrunk.com";
       return NextResponse.redirect(`${appUrl}/login?redirect=/ops`);
     }
@@ -137,6 +138,9 @@ export async function proxy(request: NextRequest) {
     pathname === "/" ||
     pathname === "/login" ||
     pathname === "/signup" ||
+    // The emailed confirmation link (invited signup); the page verifies the
+    // one-time token itself, so it must load without a session.
+    pathname === "/signup/confirm" ||
     pathname === "/forgot-password" ||
     pathname === "/reset-password" ||
     pathname.startsWith("/auth/callback") ||
@@ -199,8 +203,28 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
+  // An invited signup that has not finished (or whose invite was withdrawn) is
+  // signed in but has NO access (src/lib/auth/app-access.ts): its pages go to
+  // the confirm page, which can finish joining while the invite stands, and
+  // its API calls are refused here and again in getAuthUser.
+  // "/" is public (the archive home for a member, the marketing redirect for
+  // everyone else), so it is named here or a gated session that signs in
+  // would be bounced to the marketing site with no way to finish.
+  if (user && !hasAppAccess(user) && (!isPublic || pathname === "/")) {
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        { error: "Finish signing up first", code: "signup_incomplete" },
+        { status: 403 }
+      );
+    }
+    const url = request.nextUrl.clone();
+    url.pathname = "/signup/confirm";
+    url.search = "";
+    return NextResponse.redirect(url);
+  }
+
   // Redirect authenticated users away from auth pages
-  if (user && (pathname === "/login" || pathname === "/signup")) {
+  if (user && hasAppAccess(user) && (pathname === "/login" || pathname === "/signup")) {
     return NextResponse.redirect(new URL("/", request.url));
   }
 

@@ -48,6 +48,8 @@ export type RateLimitScope =
   | "pin"
   | "search"
   | "forgot"
+  /** Signup confirmation emails: a real send per request, like "forgot". */
+  | "signup"
   | "waitlist"
   | "guest-list"
   | "guest-share"

@@ -3,6 +3,7 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { checkAuthRateLimit, clientIp } from "@/lib/security/rate-limit";
 import { reportSystemError } from "@/lib/monitoring/report";
 import { resetPasswordEmailHtml } from "@/lib/emails/reset-password-template";
+import { inviteStands, isInviteFlowAccount } from "@/lib/auth/invite-accounts";
 
 /**
  * POST /api/auth/forgot-password
@@ -64,6 +65,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+    // A recovery link confirms its account and sets a password with no
+    // invite check, so two kinds of account never get one (lesson 214):
+    //  - UNCONFIRMED: an invited signup that never finished (or one someone
+    //    else started by typing the address). Finishing goes through /signup.
+    //  - Made by the invite flow (`invited_at`) whose invite was WITHDRAWN:
+    //    opening the link confirmed it, so "confirmed" alone proves nothing.
+    // Older accounts (no invited_at) are unaffected. Same answer either way.
+    if (!data.user?.email_confirmed_at) {
+      return NextResponse.json({ success: true });
+    }
+    if (isInviteFlowAccount(data.user) && !(await inviteStands(supabase, data.user.email ?? email))) {
+      return NextResponse.json({ success: true });
+    }
+
     const tokenHash = data.properties?.hashed_token;
 
     if (!tokenHash) {
@@ -99,8 +114,13 @@ export async function POST(request: NextRequest) {
         console.error("Resend API error:", err);
       }
     } else {
-      // No Resend — log for development
-      console.log("[dev] Password reset link:", resetUrl);
+      // No Resend. The link is a live credential, so it is logged only in
+      // local development; anywhere else a missing key is reported instead.
+      if (process.env.NODE_ENV === "development") {
+        console.log("[dev] Password reset link:", resetUrl);
+      } else {
+        await reportSystemError("auth.forgot-password", "RESEND_API_KEY unset; no reset email sent");
+      }
     }
 
     // Always return success (don't reveal if email exists)

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { galleryAuthCookieName } from "@/lib/gallery/password-cookie";
 import { Readable } from "node:stream";
 import archiver from "archiver";
 import { createServiceClient } from "@/lib/supabase/server";
@@ -49,7 +50,7 @@ export async function GET(
     name: sp.get("name"),
   });
   const auth = await authorizeShareDownload(supabase, slug, {
-    cookieShareId: request.cookies.get(`gallery_auth_${slug}`)?.value ?? null,
+    galleryAuthCookie: request.cookies.get(galleryAuthCookieName(slug))?.value ?? null,
     downloadToken: sp.get("dt"),
     pin: sp.get("pin"),
     ip: clientIp(request),

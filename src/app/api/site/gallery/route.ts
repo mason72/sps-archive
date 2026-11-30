@@ -3,6 +3,7 @@ import { getAuthUser } from "@/lib/auth/helpers";
 import { isValidScene, sceneForKey } from "@/lib/site/scenes";
 import { getWebsiteSection, WebsiteGalleryNotYoursError, WEBSITE_EVENT_SLUG } from "@/lib/site/gallery";
 import { syncSitePublication } from "@/lib/site/membership";
+import { ownedImageIds as ownedImageIdSet } from "@/lib/auth/ownership";
 
 /**
  * Team-facing management of the "TDP Website" gallery — the v2 home of the
@@ -16,22 +17,18 @@ import { syncSitePublication } from "@/lib/site/membership";
  * GET                            the gallery's event id, or null if not created
  */
 
-/** Ownership gate shared by POST/DELETE: only the user's own images qualify. */
+/**
+ * Ownership gate shared by POST/DELETE: only the user's own images qualify.
+ * The shared gate (ownership.ts) chunks the id list and THROWS on a read
+ * error; the old local copy read an error as "none owned".
+ */
 async function ownedImageIds(
   supabase: Awaited<ReturnType<typeof getAuthUser>>["supabase"],
   userId: string,
   imageIds: string[]
 ): Promise<string[]> {
-  const { data: images } = await supabase
-    .from("images")
-    .select("id, events!event_id(user_id)")
-    .in("id", imageIds);
-  return (images ?? [])
-    .filter((img) => {
-      const event = img.events as { user_id?: string } | null;
-      return event && event.user_id === userId;
-    })
-    .map((img) => img.id);
+  const owned = await ownedImageIdSet(supabase, userId, imageIds);
+  return [...new Set(imageIds)].filter((id) => owned.has(id));
 }
 
 export async function GET() {
@@ -164,10 +161,18 @@ export async function DELETE(request: NextRequest) {
 
     // Every website section, regardless of scene — "remove from website"
     // means the image appears nowhere on the site afterwards.
-    const { data: websiteSections } = await supabase
+    // The CALLER's website sections only. This read had no owner filter, so
+    // it listed every account's website sections (and the locked count said
+    // how many another account had locked), and the unlink below ran against
+    // all of them (pilot LOW, closed 2026-11-29).
+    const { data: websiteSections, error: sectionsError } = await supabase
       .from("sections")
-      .select("id, locked")
-      .not("site_scene_key", "is", null);
+      .select("id, locked, events!event_id!inner(user_id)")
+      .not("site_scene_key", "is", null)
+      .eq("events.user_id", user!.id);
+    if (sectionsError) {
+      return NextResponse.json({ error: "Failed to read website sections" }, { status: 500 });
+    }
     // Locked sections keep their copies — removal there must be deliberate.
     const sectionIds = (websiteSections ?? [])
       .filter((s) => !s.locked)

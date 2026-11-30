@@ -1,4 +1,5 @@
 import { createServiceClient } from "@/lib/supabase/server";
+import { isGalleryUnlocked } from "@/lib/gallery/password-cookie";
 import { getPresignedDownloadUrl, getThumbnailKey } from "@/lib/r2/client";
 import { DEFAULT_BRANDING } from "@/types/user-profile";
 import { resolveShareImageScope, shareScopeIdFilter } from "@/lib/gallery/share-scope";
@@ -160,7 +161,7 @@ export async function resolveRecap(
 
   const photographer = await photographerBrand(event.user_id);
 
-  if (share.password_hash && (!authCookie || authCookie !== share.id)) {
+  if (!isGalleryUnlocked(authCookie, share)) {
     return { kind: "locked", eventName: event.name, customMessage: share.custom_message, photographer };
   }
 

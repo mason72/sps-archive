@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { galleryAuthCookieName, isGalleryUnlocked } from "@/lib/gallery/password-cookie";
 import { nanoid } from "nanoid";
 import { createServiceClient } from "@/lib/supabase/server";
 import { reportSystemError } from "@/lib/monitoring/report";
@@ -109,8 +110,8 @@ export async function POST(
     // ── the password gate — minting from behind a lock requires having passed
     // it, same cookie contract as the payload route ──
     if (parent.password_hash) {
-      const authCookie = request.cookies.get(`gallery_auth_${slug}`);
-      if (!authCookie || authCookie.value !== parent.id) {
+      const authCookie = request.cookies.get(galleryAuthCookieName(slug))?.value;
+      if (!isGalleryUnlocked(authCookie, parent)) {
         return NextResponse.json({ error: "Password required" }, { status: 401 });
       }
     }

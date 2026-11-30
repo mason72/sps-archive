@@ -7,8 +7,54 @@ Built 2026-08-10. Everything here shipped verified; history in `tasks/todo.md`
 
 - **Signup is invitation-only.** Public Supabase signups are DISABLED at the
   project level (sps-prism dashboard toggle); the ONLY door is
-  `/api/auth/signup` (`admin.createUser`), and its lock is the
+  `/api/auth/signup`, and its lock is the
   **`allowed_signups`** table (migration 037). Fail-closed: no row → 403.
+- **Signup proves the email before it grants anything (since 2026-11-29).** It used
+  to create the account confirmed with the password typed on the form, so an
+  invited address belonged to whoever typed it first. Now:
+  1. `/signup` asks for email + name only. `POST /api/auth/signup` checks the
+     invite, then `admin.generateLink({type:"invite"})` creates (or re-issues) an
+     UNCONFIRMED account with NO password and returns a one-time token; nothing is
+     sent by Supabase. Rate-limited per address+IP AND per address alone (scope
+     `signup`), because each request also voids the previous link.
+  2. `sendSignupConfirmEmail` (`src/lib/emails/confirm-signup.ts`, same shell as the
+     invite) mails `https://app.pixeltrunk.com/signup/confirm?token_hash=…&type=invite`.
+     Outside local development a missing `RESEND_API_KEY` is a refusal, never a log line.
+  3. `/signup/confirm` verifies the token ONLY on submit (mail scanners pre-fetch
+     links), calls `POST /api/auth/signup/complete` (session must be confirmed and
+     still on the allowlist; stamps `joined_at` conditionally, sends the admin
+     notice), and only then sets the password. 403 there signs the session out.
+  - Links last 1 hour (`mailer_otp_exp` 3600), work once, and a newer one voids an
+    older one (all measured on production 2026-11-29 with a throwaway user).
+  - **Access is a membership gate, not account deletion** (`src/lib/auth/app-access.ts`).
+    Opening the link CONFIRMS the account and hands out a session before anyone
+    checks the invite, so "confirmed" proves nothing. An account with
+    `invited_at` (Supabase stamps it on every account `generateLink` invite makes;
+    0 of the 3 older accounts have it) has NO access until `/complete` sets
+    `app_metadata.pt_joined` (service-key only), which it does only after stamping
+    `joined_at` on a standing invite. The proxy sends such a session's pages to
+    `/signup/confirm` (which can finish while the invite stands) and 403s its API
+    calls; `getAuthUser` refuses it too. So **revoking an unused invite only
+    deletes the row**: nothing to chase, no account is ever deleted (an account
+    that made a gallery cannot be deleted anyway: `events.user_id` has no ON
+    DELETE). A confirmed-but-unjoined account that signs up again gets a
+    magic link (`type=magiclink`) to finish. Forgot-password also skips
+    unconfirmed accounts and invite-made accounts whose invite is gone.
+    **The same gate holds at the database** (migration 104): every RLS table in
+    `public` carries a RESTRICTIVE policy `pt_app_access` calling `app_access()`
+    (reads `auth.users`, never the JWT), so a gated session cannot write or read
+    through PostgREST with the public key either. **A new table needs that policy
+    too** (re-run the migration's DO block). Rehearsed on production in a
+    rolled-back block before applying: gated insert refused 42501, joined insert
+    ok, older account still sees its 1,474 events, 48 policies on 48 tables. The
+    five routes that read the session themselves (Stripe checkout/portal,
+    account/subscription, retry-processing, admin/batch-thumbnails) check
+    `hasAppAccess` too, because on the marketing host `/api/*` skips the proxy.
+    Accounts created through Supabase's dashboard "Invite user" also carry
+    `invited_at` and are gated until they finish here.
+  - A self-service email change still needs confirmation on this project
+    (measured 2026-11-29: `new_email` pending, address unchanged), despite
+    `mailer_autoconfirm: true` at project level.
 - **Waitlist**: pixeltrunk.com's "Request an invite" form → `POST /api/waitlist`
   (public; honeypot `company` field, per-IP rate limit scope `waitlist`,
   never reveals whether an email is known) → `waitlist` table (043) → admin
@@ -19,12 +65,38 @@ Built 2026-08-10. Everything here shipped verified; history in `tasks/todo.md`
 - **Admin** = `user_profiles.is_admin`, held ONLY by mason@twodudesphoto.com
   (personal). info@twodudesphoto.com is the shared TEAM login and must never
   be admin — the team is not supposed to see /ops.
+- **`is_admin` is server-managed (migration 104, 2026-11-29).** RLS lets a user
+  update their own `user_profiles` row, every column, and the API roles hold
+  UPDATE/INSERT, so until then ANY account could make itself admin with the
+  public key and its own session (proved in a rolled-back block on production).
+  Trigger `user_profiles_guard_is_admin` now refuses any change to the column
+  unless the statement runs as `service_role`/`postgres`/`supabase_admin`. To
+  promote or demote: `scripts/db-sql.ts` (runs as postgres).
+  The same RLS shape (owner may write own rows directly) holds on most tables;
+  route guards are therefore not the only line, and the READ-side scoping
+  (lesson 203) is what protects other tenants.
 - **Act-as** (`src/lib/auth/impersonation.ts`): admins assume another account
   via signed httpOnly cookie ("work as" on /ops). `getAuthUser()` returns
   `{user: effective, realUser, actingAs}`; **anything admin-gated checks
   `realUser`** (requireAdmin), content scopes to `user`. Demotion kills the
   cookie instantly. Full-width emerald top bar while acting. Known wart:
   client-side RLS reads (Cmd-K palette) can't be impersonated.
+- **Act-as is audited (migration 104, 2026-11-29).** `/api/ops/act-as` writes
+  `act_as_audit` rows (`src/lib/auth/act-as-audit.ts`, the one writer): `start`
+  (admin, target, IP, user agent) before the cookie is set, and `end`
+  (`stopped` = Switch back, `replaced` = a new act-as over an active one). A start
+  that cannot be recorded is REFUSED (503); an end is always honored. The table is
+  append-only for every role (trigger refuses UPDATE/DELETE/TRUNCATE), has no FK
+  to auth.users on purpose, and only admins can read it through the API. /ops shows
+  the last 20 as "Work-as sessions". A session that lapsed (12 idle hours) or ended
+  by sign-out has a start and no end.
+- **Gallery password cookie** (`src/lib/gallery/password-cookie.ts`, 2026-11-29):
+  `gallery_auth_<slug>` is a signed `v1.<iat>.<hmac>` over share id + CURRENT
+  password hash + issue time (key derived from `GALLERY_SESSION_SECRET`, so it is
+  domain-separated from the act-as cookie). It used to be the share id itself.
+  Changing (or re-saving) a password locks out every earlier guest; cookies
+  expire server-side after 7 days. Every reader calls `isGalleryUnlocked`; the
+  favorites routes now require it too. Deploying it re-prompted every guest once.
 
 ## Ops dashboard — app.pixeltrunk.com/ops (= ops.pixeltrunk.com)
 
@@ -406,7 +478,11 @@ once the migration's originals have aged in (late November 2026).
 
 Inngest runs every background function in this app (AI index lane, faces, covers, zips, SPS pull + watchdog, the
 repair lane, and the ops crons that alarm). **The account is on the FREE plan as of 2026-11-29** (Mason downgraded
-from Pro that day; usage had fallen back to the cron baseline). What that means:
+from Pro that day; usage had fallen back to the cron baseline). **The downgrade is DONE and verified**: the Billing
+overview read "Hobby" and "Next subscription payment: Free" at about 23:55Z on 2026-11-29. First reading on Hobby,
+00:23Z 2026-11-30: 496 executions in 24 hours, no findings, and exactly one `capacity_snapshots` row per hour once the
+three stale branch environments (`pf/inngest-free-plan`, `pf/inngest-usage-prod-only`, `pf/cron-prod-only`) were
+archived in the dashboard. What the plan means:
 
 - **50,000 executions a month.** An execution is one function run plus one per step inside it (a run with five
   `step.run` calls is six). **At the quota Inngest PAUSES everything** — crons, watchdogs, the capacity alarm, the
@@ -415,6 +491,10 @@ from Pro that day; usage had fallen back to the cron baseline). What that means:
   (it was 5, which alone filled the account) so a repair fan-out leaves 2 slots for the rest. Function limits add up
   to far more than 5 (see the table below), so under load most functions WAIT for a slot; nothing fails, it is slower.
 - **24 hours of run history** in the dashboard and the API (Pro keeps 7 days).
+- **Hobby limits that matter for sends** (inngest.com/docs/usage-limits): 256 KiB per event, batches of at most 5
+  events, at most 2 ACTIVE branch environments (each preview deploy of this repo makes one). Every send in this app
+  today carries a few ids and none is batched, so the first two do not bite; archive stale branch environments when a
+  third preview is needed.
 - Measured baseline, 2026-11-29 (Inngest Insights, the 24 hours before): 220 runs + 271 step attempts = 491 a
   day, about 15,000 a month, almost all of it the crons. The free plan fits that with room.
 
@@ -438,9 +518,12 @@ Finding `inngest-executions`: warn at 70% of the quota on the 30-day total or th
 critical at 90%, or when one day spends 30% (a runaway). Finding `inngest-unreadable`: the read failed, so nothing is
 watching. The pace is claimed only after 3 days of hourly readings, and the 30-day total reads low until 30 days exist (the detail says how many hours it has); until then the 24-hour rules carry it. By
 hand: `npx tsx scripts/capacity-check.ts` prints the `Inngest, 24h` line.
-- It counts step ATTEMPTS, so retries count; Inngest's pricing page does not say whether retries are billed, so the
-  reading may run a little high. It has not yet been compared with the Billing page's number: do that once and note
-  the ratio here.
+- It counts step ATTEMPTS, so retries count; Inngest's pricing page does not say whether retries are billed.
+- **Calibration against the Billing meter (2026-11-30): the in-app reading is roughly HALF of what Inngest bills.**
+  The Billing meter read 30,863 executions for the period ending 2026-11-30, while this reading was ~495 a day (a
+  ~15k/month pace). Treat a capacity-check number as about 2x lower than the bill until re-measured. That billing
+  period also contained the preview-environment duplicate crons (fixed 2026-11-29, below), so recheck the ratio after
+  one clean month and correct this line.
 - Production environment only (the signing key's). Whether Insights stays available on the free plan was not
   verifiable before the downgrade: if `inngest-unreadable` starts firing right after it, that is the likely cause.
 

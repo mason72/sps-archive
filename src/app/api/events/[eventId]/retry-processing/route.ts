@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hasAppAccess } from "@/lib/auth/app-access";
 import { createServerSupabaseClient, createServiceClient } from "@/lib/supabase/server";
 
 /**
@@ -17,7 +18,9 @@ export async function POST(
     // Auth check
     const userClient = await createServerSupabaseClient();
     const { data: { user } } = await userClient.auth.getUser();
-    if (!user) {
+    // Membership gate (app-access.ts): this route reads the session itself,
+    // and on the marketing host /api/* skips the proxy, so it checks here.
+    if (!user || !hasAppAccess(user)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 

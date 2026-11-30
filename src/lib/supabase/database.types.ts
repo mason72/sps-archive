@@ -14,6 +14,45 @@ export type Database = {
   }
   public: {
     Tables: {
+      act_as_audit: {
+        Row: {
+          action: string
+          admin_email: string | null
+          admin_user_id: string
+          created_at: string
+          end_reason: string | null
+          id: string
+          ip: string | null
+          target_email: string | null
+          target_user_id: string | null
+          user_agent: string | null
+        }
+        Insert: {
+          action: string
+          admin_email?: string | null
+          admin_user_id: string
+          created_at?: string
+          end_reason?: string | null
+          id?: string
+          ip?: string | null
+          target_email?: string | null
+          target_user_id?: string | null
+          user_agent?: string | null
+        }
+        Update: {
+          action?: string
+          admin_email?: string | null
+          admin_user_id?: string
+          created_at?: string
+          end_reason?: string | null
+          id?: string
+          ip?: string | null
+          target_email?: string | null
+          target_user_id?: string | null
+          user_agent?: string | null
+        }
+        Relationships: []
+      }
       activity_log: {
         Row: {
           action: string

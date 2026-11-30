@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { BrandButton } from "@/components/ui/brand-button";
 import { Nav } from "@/components/layout/Nav";
@@ -10,7 +9,6 @@ import { Footer } from "@/components/layout/Footer";
 
 export default function SignupPage() {
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -18,19 +16,20 @@ export default function SignupPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !password) return;
+    if (!email.trim()) return;
 
     setIsLoading(true);
     setError(null);
 
     try {
-      // Use server-side signup route (enforces allowlist)
+      // Server-side signup route: checks the invite list, then emails a
+      // one-time link. The password is chosen AFTER that link proves the
+      // address, so typing someone's invited email here gets nobody in.
       const res = await fetch("/api/auth/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email: email.trim(),
-          password,
           fullName: name.trim() || undefined,
         }),
       });
@@ -42,20 +41,7 @@ export default function SignupPage() {
         return;
       }
 
-      // Account created — now sign in to get a session
-      const supabase = createClient();
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      });
-
-      if (signInError) {
-        // Account created but sign-in failed — send to login
-        setIsSuccess(true);
-        return;
-      }
-
-      window.location.href = "/";
+      setIsSuccess(true);
     } catch {
       setError("Something went wrong. Please try again.");
     } finally {
@@ -84,7 +70,20 @@ export default function SignupPage() {
                 <span className="italic font-normal">email</span>
               </h1>
               <p className="caption-italic mt-3 mb-8">
-                We sent a confirmation link to {email}
+                We sent a link to {email.trim()}
+              </p>
+              <p className="mb-8 text-[14px] leading-relaxed text-stone-600">
+                Open it to confirm the address and choose your
+                password. It works once, for one hour. Nothing there? Check
+                spam, or{" "}
+                <button
+                  type="button"
+                  onClick={() => setIsSuccess(false)}
+                  className="text-accent hover:text-accent-hover transition-colors duration-300"
+                >
+                  send it again
+                </button>
+                .
               </p>
               <Link href="/login">
                 <Button variant="secondary">Back to sign in</Button>
@@ -129,20 +128,6 @@ export default function SignupPage() {
                   />
                 </div>
 
-                {/* Password */}
-                <div className="reveal" style={{ animationDelay: "0.2s" }}>
-                  <label className="label-caps mb-3 block">Password</label>
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                    required
-                    minLength={6}
-                    className="w-full border-b border-stone-200 bg-transparent py-3 text-[16px] text-stone-900 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none transition-colors duration-300"
-                  />
-                </div>
-
                 {/* Error */}
                 {error && (
                   <p className="text-[13px] text-red-600 fade-in">{error}</p>
@@ -151,7 +136,7 @@ export default function SignupPage() {
                 {/* Submit */}
                 <div className="reveal" style={{ animationDelay: "0.25s" }}>
                   <BrandButton type="submit" disabled={isLoading} color="emerald" className="w-full">
-                    {isLoading ? "Creating account..." : "Create account"}
+                    {isLoading ? "Sending link..." : "Continue"}
                   </BrandButton>
                 </div>
               </form>

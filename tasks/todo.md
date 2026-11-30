@@ -663,10 +663,15 @@ origin fallback removed + rate limited ("forgot" scope).
       rejects an unmapped priceId (400) so the event never exists. Hermetic
       route test fails against the old code. Production had never hit the
       fallback (3 rows, all free, no Stripe sub) — closed before it mattered.
-- [ ] LOWs still open: scope site/gallery DELETE website-sections query;
-      ownership-check emails/send templateId + eventId before writing to
-      email_sends/usage_events; uniform 404s on processing-status/share-readiness
-      (existence oracle).
+- [x] LOWs closed 2026-11-29 (PR pf/pilot-security, lesson 214): site/gallery
+      DELETE website-sections query scoped to the owner; emails/send templateId
+      ownership-checked (eventId already was); uniform 404s on processing-status,
+      share-readiness and, from the sweep, sections/[id]/images (GET/POST/DELETE),
+      reorder, check-duplicates, regenerate-thumbnail (`existence-oracle.test.ts`).
+      Sweep of all 147 routes found 5 more, all fixed: those oracles, the track
+      route logging body ids, sections images DELETE syncing foreign ids, and
+      favorites ignoring the password cookie. Left: `fav-thumb` (digest emails need
+      it cookie-free; needs slug + favorited image id).
 - [x] LOW closed with the above: selection-share favorites writes now intersect
       `image_ids` — mattered because `/fav-thumb/[imageId]` treats a favorite row
       as authorization to serve that thumbnail (UUID-guess-gated, but real).

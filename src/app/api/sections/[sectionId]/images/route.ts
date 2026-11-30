@@ -36,7 +36,9 @@ export async function GET(
       .single();
 
     if (!event) {
-      return NextResponse.json({ error: "Event not found" }, { status: 404 });
+      // Same answer as a missing section: a different one told a caller
+      // which section ids exist in other accounts (pilot sweep, 2026-11-29).
+      return NextResponse.json({ error: "Section not found" }, { status: 404 });
     }
 
     const { data: rows, error } = await supabase
@@ -102,7 +104,9 @@ export async function POST(
       .single();
 
     if (!event) {
-      return NextResponse.json({ error: "Event not found" }, { status: 404 });
+      // Same answer as a missing section: a different one told a caller
+      // which section ids exist in other accounts (pilot sweep, 2026-11-29).
+      return NextResponse.json({ error: "Section not found" }, { status: 404 });
     }
 
     if (section.locked) {
@@ -209,7 +213,9 @@ export async function DELETE(
       .single();
 
     if (!event) {
-      return NextResponse.json({ error: "Event not found" }, { status: 404 });
+      // Same answer as a missing section: a different one told a caller
+      // which section ids exist in other accounts (pilot sweep, 2026-11-29).
+      return NextResponse.json({ error: "Section not found" }, { status: 404 });
     }
 
     if (section.locked) {
@@ -229,8 +235,13 @@ export async function DELETE(
 
     // Leaving a website section may unpublish (sync checks for remaining
     // membership in OTHER website sections before deleting public copies).
+    // Only the caller's own photos: the sync copies and deletes public files
+    // and fills in focal points, so a foreign id must never reach it (every
+    // other caller already filters; pilot sweep, 2026-11-29).
     if (section.site_scene_key) {
-      await syncSitePublication(supabase, imageIds);
+      const owned = await ownedImageIds(supabase, user!.id, imageIds);
+      const mine = imageIds.filter((id) => owned.has(id));
+      if (mine.length > 0) await syncSitePublication(supabase, mine);
     }
 
     return NextResponse.json({ removed: imageIds.length });

@@ -49,7 +49,9 @@ export async function POST(
       .single();
 
     if (!event) {
-      return NextResponse.json({ error: "Not found" }, { status: 404 });
+      // Same answer as a missing image, or the route says which image ids
+      // exist in other accounts (pilot sweep, 2026-11-29).
+      return NextResponse.json({ error: "Image not found" }, { status: 404 });
     }
 
     // Video posters come from the ffmpeg pipeline, not sharp — re-queue the

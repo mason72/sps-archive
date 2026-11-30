@@ -19,24 +19,20 @@ export async function GET(
 
     const { eventId } = await params;
 
-    // Verify event ownership
+    // Ownership is part of the lookup, so another account's event and a
+    // missing one get the SAME 404: a 403 here told a caller which event ids
+    // exist (pilot LOW, closed 2026-11-29).
     const { data: event, error: eventError } = await supabase
       .from("events")
       .select("id, user_id, settings")
       .eq("id", eventId)
-      .single();
+      .eq("user_id", user!.id)
+      .maybeSingle();
 
     if (eventError || !event) {
       return NextResponse.json(
         { error: "Event not found" },
         { status: 404 }
-      );
-    }
-
-    if (event.user_id !== user!.id) {
-      return NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 403 }
       );
     }
 
