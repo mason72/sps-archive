@@ -3,7 +3,7 @@ import { galleryAuthCookieName } from "@/lib/gallery/password-cookie";
 import { createServiceClient } from "@/lib/supabase/server";
 import { inngest } from "@/lib/inngest/client";
 import { clientIp } from "@/lib/security/rate-limit";
-import { getPresignedDownloadUrl } from "@/lib/r2/client";
+import { getDownloadLink } from "@/lib/r2/client";
 import {
   authorizeShareDownload,
   selectDownloadImages,
@@ -97,7 +97,7 @@ export async function POST(
       job.expires_at &&
       new Date(job.expires_at).getTime() > now + 3600 * 1000
     ) {
-      const url = await getPresignedDownloadUrl(
+      const url = await getDownloadLink(
         job.r2_key,
         3600,
         job.zip_filename

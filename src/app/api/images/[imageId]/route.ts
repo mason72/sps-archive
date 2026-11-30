@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthUser } from "@/lib/auth/helpers";
-import { getPresignedDownloadUrl, getThumbnailKey, getDisplayKey } from "@/lib/r2/client";
+import { getDownloadLink, getPresignedDownloadUrl, getThumbnailKey, getDisplayKey } from "@/lib/r2/client";
 import { computeAutoFocal } from "@/lib/site/focal";
 import { scheduleSiteRevalidate } from "@/lib/site/revalidate";
 import { SITE_SERVICES } from "@/lib/site/scenes";
@@ -51,7 +51,8 @@ export async function GET(
         getPresignedDownloadUrl(getDisplayKey(image.r2_key), 14400),
         // Save path: force a download (attachment) to the original filename,
         // so it lands in Downloads instead of opening in a tab.
-        getPresignedDownloadUrl(
+        // Our own domain (getDownloadLink): corporate filters block R2's.
+        getDownloadLink(
           image.r2_key,
           3600,
           image.original_filename || "image"

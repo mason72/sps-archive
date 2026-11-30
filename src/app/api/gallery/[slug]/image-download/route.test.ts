@@ -57,7 +57,7 @@ vi.mock("@/lib/gallery/download-core", () => ({
 }));
 
 vi.mock("@/lib/r2/client", () => ({
-  getPresignedDownloadUrl: async (key: string) => `https://r2.test/${key}`,
+  getDownloadLink: async (key: string) => `https://files.test/f/${key}`,
 }));
 
 vi.mock("@/lib/monitoring/report", () => ({ reportSystemError: async () => {} }));

@@ -5096,3 +5096,11 @@ The archive stats row moved to a per-account cache (`dashboard_stats_cache`, mig
 - (d) Two cookies signed with one secret need domain separation on BOTH sides, or one derives its own key; a prefix inside one payload is not enough when the other signs a raw string.
 - (e) Supabase rejects `example.com` addresses for email-change probes (validation of the CURRENT address too); use `delivered+<label>@resend.dev`, Resend's test sink, for both ends.
 
+
+## 215. A corporate web filter blocks our storage host, not our app: "Highlights downloads, All does not" (2026-11-30)
+A client (Kym) on a Zscaler-filtered work network could download the Highlights ZIP but not "All". Her block page said "Not allowed to browse FileHost category" for `sps-prism.<account>.r2.cloudflarestorage.com/zips/...`.
+- **Why the split:** ZIPs at or under 300 photos / 750 MB stream from `app.pixeltrunk.com` (allowed); bigger ones are built into R2 and handed over as a presigned link on `*.r2.cloudflarestorage.com`, which filters classify as file hosting. Nothing was broken; the large path simply left our domain.
+- **Fix:** every SAVE link goes through `getDownloadLink` → an HMAC-signed `files.pixeltrunk.com` link served by a Cloudflare Worker with an R2 binding (`workers/files/`, `src/lib/r2/file-link.ts`, `file-server.ts`). Proved live on a 12.6 GB ZIP: Range bytes equal R2's, tampered 403, expired 410, wrong-secret control 403.
+- **Throughput:** measured with curl from the Studio, 45 MB/s through the Worker vs 71 MB/s direct (one 200 MB sample). A Node `fetch` reader loop measured 2 MB/s on the same path, which was the PROBE, not the Worker; measure download speed with curl.
+- **Still exposed:** thumbnails and lightbox images are presigned R2 too, so a filtered guest may see broken tiles. Moving them costs a Worker request per tile (free plan 100k/day). Open decision.
+- **Rule:** a guest-facing URL on a third-party host is a dependency on every client's firewall policy. Hand guests our own domain; check `*.r2.cloudflarestorage.com`, `*.r2.dev` and any vendor host before shipping a guest-facing link.

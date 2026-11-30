@@ -1,0 +1,16 @@
+# files.pixeltrunk.com: signed gallery downloads served from our own domain.
+# Deploy: npx wrangler@4 deploy --config workers/files/wrangler.toml
+# Secret:  FILES_SIGNING_SECRET (same value as the Vercel env var), set with
+#          `wrangler secret put` from stdin. See workers/files/README.md.
+name = "pixeltrunk-files"
+main = "index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [{ pattern = "files.pixeltrunk.com", custom_domain = true }]
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "sps-prism"
+
+[observability]
+enabled = true

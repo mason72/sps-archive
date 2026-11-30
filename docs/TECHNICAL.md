@@ -272,7 +272,8 @@ Sharing & public galleries:
     from `/download` synchronously (under the cap, even a fully buffered ZIP fits in
     function memory). Larger → `{mode:"job", jobId}`: an Inngest `zip-build` function
     streams archiver → R2 multipart (`uploadStreamToR2`, ~100MB bounded memory), the
-    client polls `GET /download/status?job=` and receives a presigned R2 URL —
+    client polls `GET /download/status?job=` and receives a signed
+    `files.pixeltrunk.com` link (`getDownloadLink`, see "Download links" below) —
     resumable, no lambda in the download path. Jobs dedupe by `scope_key` (content
     hash of the exact image set — gallery/favorites changes rebuild naturally), live
     24h, and `zip-cleanup` (daily cron) reclaims expired objects + rows.
@@ -311,7 +312,27 @@ Sharing & public galleries:
   since lesson 199 (built for the **per-image** PIN, `require_pin_individual`, whose
   shares alone carry its 300 per 10 min rate budget). Body `{imageId, dt?, pin?}`; it runs the same
   `authorizeShareDownload` as the ZIP with `kind:"individual"`, resolves the image
-  through the same share-membership predicate, and returns a 10-minute presigned URL.
+  through the same share-membership predicate, and returns a 10-minute download link
+  (`getDownloadLink`).
+- **Download links come from our own domain, `files.pixeltrunk.com` (2026-11-30).**
+  Presigned R2 links live on `*.r2.cloudflarestorage.com`, which corporate web filters
+  (Zscaler) file under "FileHost" and block: a client could download Highlights (small,
+  streamed by the app) but never "All" (built into R2, handed over as a presigned
+  link). Every SAVE link (zip `status`, zip `prepare`, `image-download`, and the owner's
+  `GET /api/images/[imageId]` downloadUrl) now goes through
+  `getDownloadLink` in `lib/r2/client.ts`: an HMAC-signed link to the Cloudflare Worker
+  in `workers/files/`, which holds an R2 binding to `sps-prism` and serves the object
+  with Range support and `Content-Disposition: attachment`. One definition of the link
+  format, `lib/r2/file-link.ts`, is used by both sides (wrangler bundles it into the
+  Worker); the handler is `lib/r2/file-server.ts`, tested with a fake bucket. Only keys
+  under `zips/` and `events/` can be signed or served. Expired = 410 with a "click
+  Download again" message; bad signature = 403; the bucket is never read for either.
+  Config: `FILES_BASE_URL` + `FILES_SIGNING_SECRET` in Vercel (Production), the same
+  secret as a Worker secret. Unset = presigned R2 as before (local dev, previews); half
+  set = presigned plus a console error. Deploy, rotate and test: `workers/files/README.md`.
+  **Display URLs (thumbnails, lightbox, cover) are still presigned R2**, so a guest
+  behind such a filter may also see a gallery of broken images; moving them means a
+  Worker request per tile (free plan: 100k/day), so it is a separate decision.
 
 **Originals in the guest payload — two separate questions.** `GET /api/gallery/[slug]`
 answers them separately, and they are deliberately NOT one flag:

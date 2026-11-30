@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { galleryAuthCookieName } from "@/lib/gallery/password-cookie";
 import { createServiceClient } from "@/lib/supabase/server";
 import { clientIp } from "@/lib/security/rate-limit";
-import { getPresignedDownloadUrl } from "@/lib/r2/client";
+import { getDownloadLink } from "@/lib/r2/client";
 import {
   authorizeShareDownload,
   type DownloadScope,
@@ -58,7 +58,7 @@ export async function GET(
     if (job.expires_at && new Date(job.expires_at) < new Date()) {
       return NextResponse.json({ status: "expired" });
     }
-    const url = await getPresignedDownloadUrl(job.r2_key, 3600, job.zip_filename);
+    const url = await getDownloadLink(job.r2_key, 3600, job.zip_filename);
     return NextResponse.json({
       status: "ready",
       url,

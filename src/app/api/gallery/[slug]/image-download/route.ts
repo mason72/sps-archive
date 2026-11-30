@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { galleryAuthCookieName } from "@/lib/gallery/password-cookie";
 import { createServiceClient } from "@/lib/supabase/server";
 import { checkAuthRateLimit, clientIp } from "@/lib/security/rate-limit";
-import { getPresignedDownloadUrl } from "@/lib/r2/client";
+import { getDownloadLink } from "@/lib/r2/client";
 import {
   authorizeShareDownload,
   selectShareImage,
@@ -90,7 +90,7 @@ export async function POST(
 
     // Short TTL: this URL is fetched at the moment of the click, not baked
     // into a payload that lives as long as the open tab.
-    const downloadUrl = await getPresignedDownloadUrl(
+    const downloadUrl = await getDownloadLink(
       image.r2_key,
       600,
       image.original_filename || "image"

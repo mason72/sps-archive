@@ -13,6 +13,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { Upload } from "@aws-sdk/lib-storage";
 import { PassThrough } from "node:stream";
 import { createR2GetPresigner } from "./presign";
+import { attachmentDisposition, signFileLink } from "./file-link";
 
 /**
  * TIMEOUTS for every R2 client in the app, because a socket that dies
@@ -163,18 +164,6 @@ export async function getPresignedUploadUrl(
 }
 
 /**
- * Build a `Content-Disposition: attachment` value that survives both ASCII
- * and Unicode filenames (RFC 6266: ascii `filename=` for old clients, plus
- * `filename*=UTF-8''` for the rest).
- */
-function attachmentDisposition(filename: string): string {
-  const ascii = filename.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "");
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(
-    filename
-  )}`;
-}
-
-/**
  * Generate a presigned download URL.
  *
  * Pass `filename` for the SAVE path: it signs `ResponseContentDisposition:
@@ -200,6 +189,69 @@ export async function getPresignedDownloadUrl(
     }),
     { expiresIn }
   );
+}
+
+/**
+ * A link for the guest to SAVE a file (ZIPs, single-photo downloads).
+ *
+ * When FILES_BASE_URL and FILES_SIGNING_SECRET are set, the link points at
+ * our own domain (files.pixeltrunk.com, the Worker in workers/files/), because
+ * corporate filters block `*.r2.cloudflarestorage.com` as "FileHost" and a
+ * guest on a work network could never fetch a presigned R2 link (2026-11-30,
+ * see file-link.ts). When they are unset (local dev, previews), it falls back
+ * to the presigned R2 link, which is what every download used before.
+ *
+ * Display URLs (thumbnails, lightbox) still use presigned R2 links; moving
+ * them is a separate decision because every tile would become a Worker
+ * request.
+ */
+export async function getDownloadLink(
+  key: string,
+  expiresIn: number,
+  filename: string
+): Promise<string> {
+  const baseUrl = process.env.FILES_BASE_URL?.trim();
+  const secret = process.env.FILES_SIGNING_SECRET?.trim();
+  if (baseUrl && secret) {
+    try {
+      return await signFileLink({
+        baseUrl,
+        secret,
+        key,
+        expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
+        filename,
+      });
+    } catch (err) {
+      // A bad secret or a key outside zips/ and events/ must cost the guest
+      // the corporate-filter fix, never the download itself.
+      reportDownloadLinkFallback(`signing failed: ${(err as Error).message}`);
+    }
+  } else if (baseUrl || secret) {
+    // Half-configured: downloads still work (presigned), but the corporate
+    // filter problem is back.
+    reportDownloadLinkFallback("FILES_BASE_URL and FILES_SIGNING_SECRET must both be set");
+  } else if (process.env.VERCEL_ENV === "production") {
+    reportDownloadLinkFallback("FILES_BASE_URL and FILES_SIGNING_SECRET are unset in production");
+  }
+  return getPresignedDownloadUrl(key, expiresIn, filename);
+}
+
+/**
+ * A fallback still delivers the file, so nothing visibly breaks, which is
+ * exactly why it must not stay in the logs: in production it means guests
+ * behind corporate filters are blocked again. Reported to system_errors
+ * (the ops alert path) once per process, logged every time.
+ */
+let downloadLinkFallbackReported = false;
+function reportDownloadLinkFallback(reason: string): void {
+  console.error(`getDownloadLink: using presigned R2 (${reason})`);
+  if (process.env.VERCEL_ENV !== "production" || downloadLinkFallbackReported) return;
+  downloadLinkFallbackReported = true;
+  void import("@/lib/monitoring/report")
+    .then(({ reportSystemError }) =>
+      reportSystemError("r2.download-link-fallback", reason)
+    )
+    .catch(() => {});
 }
 
 /**
