@@ -11,6 +11,7 @@ import { syncSitePublication } from "@/lib/site/membership";
 import { processVideoViaModal } from "@/lib/video/process";
 import { findDigestCandidates, sendShareDigest } from "@/lib/favorites/digest-send";
 import { buildShareZip } from "@/lib/zip/build-share-zip";
+import { failZipJob, markStalledZipJobs } from "@/lib/zip/job-failure";
 import { recordUsage } from "@/lib/usage/record";
 import { deleteFromR2, objectExistsInR2 } from "@/lib/r2/client";
 
@@ -231,7 +232,23 @@ export const favoritesDigest = inngest.createFunction(
  * bounds worst-case memory on the Inngest execution route.
  */
 export const zipBuild = inngest.createFunction(
-  { id: "zip-build", retries: 1, concurrency: { limit: 2 } },
+  {
+    id: "zip-build",
+    retries: 1,
+    concurrency: { limit: 2 },
+    // A build that is KILLED (route time limit, memory) never reaches
+    // buildShareZip's catch, so without this its row stays "building" forever
+    // and nobody hears about it (Okta, 2026-10-26; lib/zip/job-failure.ts).
+    onFailure: async ({ event, error }) => {
+      const jobId = (event.data.event.data as { jobId?: string } | undefined)?.jobId;
+      if (!jobId) return;
+      await failZipJob(
+        createServiceClient(),
+        jobId,
+        `build failed for good: ${error?.message ?? "unknown error"}`
+      );
+    },
+  },
   { event: "zip/requested" },
   async ({ event, step }) => {
     return step.run("build", async () => {
@@ -709,7 +726,8 @@ export const aiIndexSweep = inngest.createFunction(
 
 /**
  * Daily sweep: delete expired built ZIPs from R2 and their job rows, plus
- * stale error/stuck rows. Guests always reach ZIPs through /download/status,
+ * error rows older than a day, then mark jobs stuck pending/building past
+ * ZIP_JOB_STALLED_AFTER_MS as failed (and alert). Guests always reach ZIPs through /download/status,
  * which won't serve an expired job — this just reclaims storage.
  */
 export const zipCleanup = inngest.createFunction(
@@ -740,7 +758,10 @@ export const zipCleanup = inngest.createFunction(
           console.error(`zip-cleanup: failed for ${row.id}`, err);
         }
       }
-      return { deleted };
+      // AFTER the delete pass, so a job marked dead today stays visible
+      // (status "error") until tomorrow's run removes it.
+      const stalled = await markStalledZipJobs(supabase);
+      return { deleted, stalled: stalled.length };
     });
   }
 );

@@ -1,6 +1,6 @@
 import archiver from "archiver";
 import { createServiceClient } from "@/lib/supabase/server";
-import { uploadStreamToR2 } from "@/lib/r2/client";
+import { deleteFromR2, uploadStreamToR2 } from "@/lib/r2/client";
 import {
   selectDownloadImages,
   scopeFrom,
@@ -102,7 +102,7 @@ export async function buildShareZip(jobId: string): Promise<{
       Date.now() + ZIP_JOB_TTL_HOURS * 3600 * 1000
     ).toISOString();
 
-    await supabase
+    const { data: finished } = await supabase
       .from("zip_jobs")
       .update({
         status: "ready",
@@ -114,7 +114,21 @@ export async function buildShareZip(jobId: string): Promise<{
         expires_at: expiresAt,
         error: null,
       })
-      .eq("id", jobId);
+      .eq("id", jobId)
+      // Only a build still in flight may finish. If the stalled sweep
+      // (lib/zip/job-failure.ts) declared this job dead while it waited in the
+      // queue, it may also have deleted this key, so "ready" here could point
+      // at nothing. Discard our copy instead; the guest's next click starts a
+      // fresh job.
+      // ("pending" too: the "building" write above ignores its error, and a
+      // lost one must not cost a finished ZIP.)
+      .in("status", ["pending", "building"])
+      .select("id");
+    if (!finished?.length) {
+      await deleteFromR2(r2Key).catch(() => {});
+      console.error(`zip job ${jobId}: marked dead before it finished; discarded its ZIP`);
+      return { status: "error" };
+    }
 
     if (selection.eventUserId) {
       // Awaited: the step ends right after this — void would drop the row.

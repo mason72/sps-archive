@@ -277,6 +277,18 @@ Sharing & public galleries:
     resumable, no lambda in the download path. Jobs dedupe by `scope_key` (content
     hash of the exact image set — gallery/favorites changes rebuild naturally), live
     24h, and `zip-cleanup` (daily cron) reclaims expired objects + rows.
+  - **A KILLED build is marked dead, not left "building"** (2026-11-30, `lib/zip/job-failure.ts`).
+    `buildShareZip` marks only failures it lives to see; a build killed by the route's
+    800 s limit or memory never reaches its catch. Two nets: `zip-build`'s `onFailure`
+    (Inngest gave up after its retry) calls `failZipJob`, and `zip-cleanup` runs
+    `markStalledZipJobs` after its delete pass, failing any job still pending/building
+    6 h after it was requested (`ZIP_JOB_STALLED_AFTER_MS`; the longest real build on
+    record is 4.8 min, but the clock starts at the click and builds queue two at a time).
+    Both touch only live rows, delete the job's `zips/` key, and alert, awaited
+    (`gallery.zip-job-died`, `gallery.zip-job-stalled`). The builder's "ready" write only
+    lands on a row still pending/building; a job declared dead discards its ZIP instead. Found from two Okta Engineering
+    Leadership Summit "Download All" builds that sat "building" for five weeks with no
+    error anywhere; the guest saw a frozen toast for 20 minutes.
   - Shared core: `lib/gallery/download-core.ts` (share auth incl. PIN token, image
     selection) and `lib/zip/append-images.ts` (8-wide prefetch producer, 64MB
     high-water gate) — sync route, prepare, and the builder use the same code.
