@@ -406,3 +406,44 @@ describe("GET /api/gallery/[slug] — first screen, then the rest", () => {
     expect(body.images).toHaveLength(1);
   });
 });
+
+describe("GET /api/gallery/[slug] — the password cookie", () => {
+  const callWithCookie = (cookie: string) =>
+    GET(
+      new NextRequest("https://app.test/api/gallery/abc123", {
+        headers: { cookie: `gallery_auth_abc123=${cookie}` },
+      }),
+      { params: Promise.resolve({ slug: "abc123" }) }
+    );
+
+  beforeEach(() => {
+    db.share = null;
+    db.tables = [];
+    db.queries = [];
+    db.extraImages = [];
+    db.sections = null;
+    db.links = null;
+    db.rpcs = [];
+    vi.stubEnv("GALLERY_SESSION_SECRET", "gallery-route-test");
+  });
+
+  it("stays locked for a cookie that holds the bare share id (the old value)", async () => {
+    db.share = { ...baseShare, password_hash: "hash-v1" };
+    const body = await (await callWithCookie("share-1")).json();
+    expect(body.requiresAuth).toBe(true);
+    expect(body.images).toBeUndefined();
+  });
+
+  it("opens for the signed token, and locks again once the password changes", async () => {
+    const { mintGalleryAuthToken } = await import("@/lib/gallery/password-cookie");
+    const token = mintGalleryAuthToken({ id: "share-1", password_hash: "hash-v1" })!;
+    db.share = { ...baseShare, password_hash: "hash-v1" };
+    const open = await (await callWithCookie(token)).json();
+    expect(open.requiresAuth).toBeUndefined();
+    expect(open.images).toHaveLength(1);
+
+    db.share = { ...baseShare, password_hash: "hash-v2" };
+    const relocked = await (await callWithCookie(token)).json();
+    expect(relocked.requiresAuth).toBe(true);
+  });
+});

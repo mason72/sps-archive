@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { galleryAuthCookieName, isGalleryUnlocked } from "@/lib/gallery/password-cookie";
 import { after } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
 import { getPresignedDownloadUrl, getCachedThumbnailUrl, getThumbnailKey, getDisplayKey, getWithheldDisplayKey, getCachedDownloadUrl } from "@/lib/r2/client";
@@ -66,8 +67,8 @@ export async function GET(
 
     // 2. Check password protection
     if (share.password_hash) {
-      const authCookie = request.cookies.get(`gallery_auth_${slug}`);
-      if (!authCookie || authCookie.value !== share.id) {
+      const authCookie = request.cookies.get(galleryAuthCookieName(slug))?.value;
+      if (!isGalleryUnlocked(authCookie, share)) {
         // Return minimal data — client needs to authenticate
         // Include branding so the password gate looks branded
         const { data: authEvent } = await supabase

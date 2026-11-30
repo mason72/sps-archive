@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isGalleryUnlocked } from "@/lib/gallery/password-cookie";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/database.types";
 import { timingSafeEqualStr } from "@/lib/shares/hash";
@@ -103,7 +104,8 @@ export async function authorizeShareDownload(
   supabase: DB,
   slug: string,
   opts: {
-    cookieShareId: string | null;
+    /** The `gallery_auth_<slug>` cookie value (see password-cookie.ts). */
+    galleryAuthCookie: string | null;
     downloadToken: string | null;
     pin: string | null;
     ip: string;
@@ -134,7 +136,7 @@ export async function authorizeShareDownload(
   if (!share.allow_download) {
     return { ok: false, status: 403, message: "Downloads not allowed" };
   }
-  if (share.password_hash && opts.cookieShareId !== share.id) {
+  if (!isGalleryUnlocked(opts.galleryAuthCookie, share)) {
     return { ok: false, status: 401, message: "Authentication required" };
   }
 

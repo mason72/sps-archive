@@ -12,6 +12,8 @@ import { normalizeRecap, recapPassesFloor } from "@/lib/recap/normalize";
 import type { SpsRecap } from "@/lib/recap/types";
 import { timingSafeEqual } from "node:crypto";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Ceiling on addresses per gallery email (see the check in POST). */
 const MAX_RECIPIENTS = 25;
 
@@ -138,6 +140,30 @@ export async function POST(request: NextRequest) {
         { error: "Sending limit reached — try again in an hour" },
         { status: 429 }
       );
+    }
+
+    // The template id is stored on the send record, so it must be one of the
+    // caller's own templates: the service client would happily write another
+    // account's id (pilot LOW, closed 2026-11-29). Checked before anything is
+    // sent, and refused rather than dropped, like the event id below.
+    let ownedTemplateId: string | null = null;
+    if (templateId !== undefined && templateId !== null && templateId !== "") {
+      if (typeof templateId !== "string" || !UUID_RE.test(templateId)) {
+        return NextResponse.json({ error: "Template not found" }, { status: 404 });
+      }
+      const { data: template, error: templateError } = await supabase
+        .from("email_templates")
+        .select("id")
+        .eq("id", templateId)
+        .eq("user_id", user!.id)
+        .maybeSingle();
+      if (templateError) {
+        return NextResponse.json({ error: "Could not load the template; try again" }, { status: 503 });
+      }
+      if (!template) {
+        return NextResponse.json({ error: "Template not found" }, { status: 404 });
+      }
+      ownedTemplateId = template.id;
     }
 
     // The gallery link is NOT trusted from the client (a compromised account
@@ -414,7 +440,7 @@ export async function POST(request: NextRequest) {
       .insert({
         user_id: user!.id,
         event_id: ownedEventId,
-        template_id: templateId || null,
+        template_id: ownedTemplateId,
         recipients: JSON.stringify(recipients),
         subject,
         // The archived copy has the guest-list token stripped out. The whole

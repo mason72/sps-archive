@@ -48,7 +48,9 @@ export async function PUT(
       .single();
 
     if (!event) {
-      return NextResponse.json({ error: "Event not found" }, { status: 404 });
+      // Same answer as a missing section: a different one told a caller
+      // which section ids exist in other accounts (pilot sweep, 2026-11-29).
+      return NextResponse.json({ error: "Section not found" }, { status: 404 });
     }
 
     if (section.locked) {

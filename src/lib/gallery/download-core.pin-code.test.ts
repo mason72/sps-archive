@@ -41,7 +41,7 @@ function client(share: Record<string, unknown>) {
 
 const ask = (share: Record<string, unknown>, opts: { pin?: string; cookie?: string } = {}) =>
   authorizeShareDownload(client(share), "abc123", {
-    cookieShareId: opts.cookie ?? null,
+    galleryAuthCookie: opts.cookie ?? null,
     downloadToken: null,
     pin: opts.pin ?? null,
     ip: "203.0.113.7",
@@ -67,6 +67,27 @@ describe("authorizeShareDownload: the PIN re-prompt code", () => {
     for (const res of refusals) {
       expect(res.ok).toBe(false);
       expect(res).not.toHaveProperty("code");
+    }
+  });
+});
+
+describe("authorizeShareDownload: the password cookie", () => {
+  it("refuses a cookie holding the bare share id, accepts the signed token", async () => {
+    vi.stubEnv("GALLERY_SESSION_SECRET", "test-secret-dl");
+    try {
+      const { mintGalleryAuthToken } = await import("./password-cookie");
+      const locked = { ...baseShare, password_hash: "h1", require_pin_individual: false };
+      // The value /verify used to set: anyone who learned the share id had it.
+      expect(await ask(locked, { cookie: "share-1" })).toMatchObject({ ok: false, status: 401 });
+      const token = mintGalleryAuthToken({ id: "share-1", password_hash: "h1" })!;
+      expect(await ask(locked, { cookie: token })).toMatchObject({ ok: true });
+      // The same token after the photographer changes the password.
+      expect(await ask({ ...locked, password_hash: "h2" }, { cookie: token })).toMatchObject({
+        ok: false,
+        status: 401,
+      });
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

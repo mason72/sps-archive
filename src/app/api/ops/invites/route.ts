@@ -72,6 +72,12 @@ export async function DELETE(request: NextRequest) {
 
     // Only unused invites are revocable — deleting a joined row would strand
     // a real account behind the signup gate's history.
+    //
+    // That is ALL a revoke has to do, including for an invitee who already
+    // opened their link (since 2026-11-29 the account exists from the first
+    // /signup submit and the link confirms it): such an account has no access
+    // until /api/auth/signup/complete grants it, and that step needs this row
+    // (src/lib/auth/app-access.ts). No account is ever deleted from here.
     const { data: removed, error } = await supabase
       .from("allowed_signups")
       .delete()
@@ -80,6 +86,20 @@ export async function DELETE(request: NextRequest) {
       .select("email");
     if (error) throw error;
     if (!removed?.length) {
+      // Zero rows: no invite, or it was joined (possibly a moment ago, by a
+      // signup finishing while this ran). Say which.
+      const { data: row, error: readError } = await supabase
+        .from("allowed_signups")
+        .select("joined_at")
+        .eq("email", trimmed)
+        .maybeSingle();
+      if (readError) throw readError;
+      if (row?.joined_at) {
+        return NextResponse.json(
+          { error: "That address has already joined; it can no longer be revoked here" },
+          { status: 409 }
+        );
+      }
       return NextResponse.json(
         { error: "No unused invite for that address" },
         { status: 404 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { galleryAuthCookieName } from "@/lib/gallery/password-cookie";
 import { resolveRecap } from "@/lib/recap/payload";
 
 /**
@@ -16,7 +17,7 @@ export async function GET(
 ) {
   try {
     const { slug } = await params;
-    const cookie = request.cookies.get(`gallery_auth_${slug}`)?.value;
+    const cookie = request.cookies.get(galleryAuthCookieName(slug))?.value;
     const origin = process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin;
     const resolved = await resolveRecap(slug, cookie, origin);
 

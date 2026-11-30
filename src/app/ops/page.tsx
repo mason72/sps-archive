@@ -63,7 +63,7 @@ export default async function OpsPage() {
   const now = new Date();
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 
-  const [overview, footprint, invitesRes, waitlistRes, errorsRes, activityRes] = await Promise.all([
+  const [overview, footprint, invitesRes, waitlistRes, errorsRes, activityRes, actAsRes] = await Promise.all([
     getUsageOverview(supabase, monthStart),
     // Returns null rather than throwing — a gauge must not be able to take down
     // the page it is reporting on.
@@ -87,6 +87,13 @@ export default async function OpsPage() {
       .select("user_id, kind, quantity, unit, created_at")
       .order("created_at", { ascending: false })
       .limit(30),
+    // The act-as trail (migration 104). Same posture as the gauges: an
+    // unreadable trail says so in its panel instead of failing the page.
+    supabase
+      .from("act_as_audit")
+      .select("id, action, admin_email, target_email, end_reason, ip, created_at")
+      .order("created_at", { ascending: false })
+      .limit(20),
   ]);
 
   const emailById = new Map(overview.users.map((u) => [u.userId, u.email]));
@@ -292,6 +299,38 @@ export default async function OpsPage() {
           </ul>
         ) : (
           <EmptyNote>No metered activity yet.</EmptyNote>
+        )}
+      </section>
+
+      {/* Act-as trail */}
+      <section className="rounded-xl border border-stone-200/80 bg-white p-6">
+        <SectionHead title="Work-as sessions" />
+        {actAsRes.error ? (
+          <p className="mt-4 text-sm text-red-700">Could not read the trail: {actAsRes.error.message}</p>
+        ) : actAsRes.data?.length ? (
+          <ul className="mt-4 space-y-2 text-sm">
+            {actAsRes.data.map((a) => (
+              <li key={a.id} className="flex items-baseline justify-between gap-4">
+                <span className="truncate text-stone-700">
+                  <span className="font-medium text-stone-900">{a.admin_email ?? "unknown"}</span>{" "}
+                  {a.action === "start" ? "started working as" : "stopped working as"}{" "}
+                  <span className="font-medium text-stone-900">{a.target_email ?? "unknown"}</span>
+                  {a.end_reason === "replaced" && (
+                    <span className="text-stone-400"> (switched account)</span>
+                  )}
+                  {a.ip && <span className="text-stone-400"> · {a.ip}</span>}
+                </span>
+                <span className="shrink-0 text-xs text-stone-400" title={a.created_at}>
+                  {timeAgo(a.created_at)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyNote>
+            No work-as sessions recorded yet. Every start and stop lands here, and
+            nothing can edit or remove a row.
+          </EmptyNote>
         )}
       </section>
 

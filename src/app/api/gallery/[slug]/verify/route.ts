@@ -7,6 +7,11 @@ import {
   clientIp,
 } from "@/lib/security/rate-limit";
 import { reportSystemError } from "@/lib/monitoring/report";
+import {
+  GALLERY_AUTH_MAX_AGE,
+  galleryAuthCookieName,
+  mintGalleryAuthToken,
+} from "@/lib/gallery/password-cookie";
 
 /**
  * POST /api/gallery/[slug]/verify
@@ -55,13 +60,23 @@ export async function POST(
     // Success clears the counter — only failures accumulate.
     void resetAuthRateLimit(supabase, "password", slug, clientIp(request));
 
-    // Set auth cookie — lasts 7 days
+    // The cookie is a signed, opaque token bound to the CURRENT password hash
+    // (password-cookie.ts), never the share id: a password change locks out
+    // every earlier cookie, and nobody can write one from a share id.
+    const token = mintGalleryAuthToken(share);
+    if (!token) {
+      await reportSystemError(
+        "gallery.verify",
+        "GALLERY_SESSION_SECRET unset — cannot sign the gallery password cookie"
+      );
+      return NextResponse.json({ error: "Verification failed" }, { status: 503 });
+    }
     const response = NextResponse.json({ success: true });
-    response.cookies.set(`gallery_auth_${slug}`, share.id, {
+    response.cookies.set(galleryAuthCookieName(slug), token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 60 * 60 * 24 * 7,
+      maxAge: GALLERY_AUTH_MAX_AGE,
       path: "/",
     });
 

@@ -1,4 +1,5 @@
 import { ImageResponse } from "next/og";
+import { galleryAuthCookieName } from "@/lib/gallery/password-cookie";
 import { NextRequest, NextResponse } from "next/server";
 import { resolveRecap, type RecapPayload } from "@/lib/recap/payload";
 import { formatCount, formatSeconds, recapOpenRate } from "@/lib/recap/normalize";
@@ -65,7 +66,7 @@ export async function GET(
   if (!(variant in SIZES)) return NextResponse.json({ error: "Unknown card" }, { status: 404 });
   const size = SIZES[variant as Variant];
 
-  const cookie = request.cookies.get(`gallery_auth_${slug}`)?.value;
+  const cookie = request.cookies.get(galleryAuthCookieName(slug))?.value;
   const origin = process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin;
   // No archive counts on a card, so the count read is skipped.
   const resolved = await resolveRecap(slug, cookie, origin, 4, false);
