@@ -33,20 +33,23 @@ vi.mock("@/lib/supabase/server", () => ({
   }),
 }));
 const deleted = vi.hoisted(() => [] as string[]);
+const upload = vi.hoisted(() => ({ fail: false }));
 vi.mock("@/lib/r2/client", () => ({
-  // Drain the archive like the real multipart upload would.
+  // Drain the archive like the real multipart upload would, or die at once.
   uploadStreamToR2: (_key: string, stream: Readable) =>
-    new Promise<void>((resolve, reject) => { stream.on("data", () => {}); stream.on("end", resolve); stream.on("error", reject); }),
+    upload.fail
+      ? Promise.reject(new Error("R2 multipart upload failed"))
+      : new Promise<void>((resolve, reject) => { stream.on("data", () => {}); stream.on("end", resolve); stream.on("error", reject); }),
   deleteFromR2: vi.fn(async (k: string) => void deleted.push(k)),
 }));
-const hooks = vi.hoisted(() => ({ duringBuild: () => {} }));
+const hooks = vi.hoisted(() => ({ duringBuild: (() => {}) as (archive: { destroyed: boolean }) => void | Promise<void> }));
 vi.mock("@/lib/gallery/download-core", () => ({
   selectDownloadImages: async () => ({ ok: true, images: [], sectionsByImage: new Map(), eventUserId: null }),
   scopeFrom: (s: unknown) => s,
   ZIP_JOB_TTL_HOURS: 24,
 }));
 vi.mock("./append-images", () => ({
-  appendImagesToArchive: async () => { hooks.duringBuild(); return []; },
+  appendImagesToArchive: async (archive: { destroyed: boolean }) => { await hooks.duringBuild(archive); return []; },
   missingFilesManifest: () => "",
 }));
 vi.mock("@/lib/monitoring/report", () => ({ reportSystemError: vi.fn(async () => {}) }));
@@ -60,6 +63,7 @@ beforeEach(() => {
   db.updates = [];
   deleted.length = 0;
   hooks.duringBuild = () => {};
+  upload.fail = false;
 });
 
 describe("buildShareZip finishing", () => {
@@ -86,5 +90,20 @@ describe("buildShareZip finishing", () => {
     expect(db.job.status).toBe("error");
     expect(db.job.r2_key).toBeUndefined();
     expect(deleted).toEqual(["zips/share-1/job-1.zip"]);
+  });
+
+  it("a failed upload stops the producer instead of leaving it waiting forever", async () => {
+    upload.fail = true;
+    // Stand-in for the memory gate: wait until the archive is destroyed,
+    // or give up after 2 s (which is the failure this guards against).
+    let stopped = false;
+    hooks.duringBuild = async (archive) => {
+      const t = Date.now();
+      while (!archive.destroyed && Date.now() - t < 2000) await new Promise((r) => setTimeout(r, 10));
+      stopped = archive.destroyed;
+    };
+    await expect(buildShareZip("job-1")).rejects.toThrow(/multipart upload failed/);
+    expect(stopped).toBe(true);
+    expect(db.job.status).toBe("error");
   });
 });

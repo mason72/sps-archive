@@ -69,6 +69,12 @@ export async function buildShareZip(jobId: string): Promise<{
     // Consumer first: the multipart upload pulls from the archive with real
     // backpressure, which makes the producer's high-water gate effective.
     const uploadDone = uploadStreamToR2(r2Key, archive, "application/zip");
+    // If the upload dies, stop the producer now: its memory gate waits for
+    // the consumer to make room, and a dead consumer never will. The real
+    // error still surfaces below at `await uploadDone`.
+    uploadDone.catch(() => {
+      if (!archive.destroyed) archive.destroy();
+    });
 
     const failed = await appendImagesToArchive(
       archive,
@@ -93,6 +99,12 @@ export async function buildShareZip(jobId: string): Promise<{
         `${failed.length}/${selection.images.length} images failed to fetch`,
         { jobId, shareId: share.id }
       );
+    }
+    if (archive.destroyed) {
+      // The upload died (see the catch above): finalize() on a destroyed
+      // archive never settles. Surface the upload's own error instead.
+      await uploadDone;
+      throw new Error("ZIP stream closed before the build finished");
     }
     await archive.finalize();
     await uploadDone;

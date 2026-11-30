@@ -291,7 +291,10 @@ Sharing & public galleries:
     error anywhere; the guest saw a frozen toast for 20 minutes.
   - Shared core: `lib/gallery/download-core.ts` (share auth incl. PIN token, image
     selection) and `lib/zip/append-images.ts` (8-wide prefetch producer, 64MB
-    high-water gate) — sync route, prepare, and the builder use the same code.
+    high-water gate on the bytes archiver HOLDS: appended-but-unwritten plus
+    unread output, `bytesHeldByArchive`; gating on the output buffer alone let
+    a slow upload queue every photo in memory and OOM-killed Okta's 9.9 GB build
+    at ~850 of 1,209, 2026-11-30) — sync route, prepare, and the builder use the same code.
   - Sync route internals: `maxDuration = 800`, `store: true` (JPEGs don't deflate),
     `Readable.toWeb(archive)`, 413 `{useJob:true}` above the caps (defense — prepare
     routes clients before they hit it), client-abort detection.

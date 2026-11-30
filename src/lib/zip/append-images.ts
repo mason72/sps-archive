@@ -16,8 +16,26 @@ import { safeFolder, type DownloadImage } from "@/lib/gallery/download-core";
  */
 const PREFETCH_WINDOW = 8;
 
-/** Pause appending when archiver has this much buffered for a slow consumer. */
-const BUFFER_HIGH_WATER = 64 * 1024 * 1024;
+/**
+ * Pause appending while this many bytes sit inside archiver for a slow
+ * consumer: appended but not yet written out (its entry queue), plus written
+ * but not yet read (its output buffer).
+ *
+ * The gate used to read only the OUTPUT buffer (`readableLength`). When the
+ * consumer falls behind, archiver simply stops processing its queue, so that
+ * buffer stays near empty while every appended photo waits in the queue at
+ * full size, unseen. Measured 2026-11-30 with a 150 MB/s consumer: 600 MB
+ * held (all 150 x 4 MB photos) against a 64 MB gate; in production the
+ * Okta gallery (1,209 photos, ~8 MB each) OOM-killed the build at ~850.
+ */
+export const BUFFER_HIGH_WATER = 64 * 1024 * 1024;
+
+/** Bytes archiver holds for us right now (see BUFFER_HIGH_WATER). */
+export function bytesHeldByArchive(archive: Archiver, appendedBytes: number): number {
+  // pointer() = bytes archiver has emitted, headers included, so the queue
+  // estimate errs low by a few hundred bytes per entry; irrelevant at 64 MB.
+  return Math.max(0, appendedBytes - archive.pointer()) + archive.readableLength;
+}
 
 /** Fetch an image's bytes with a couple retries for transient R2/network blips. */
 async function fetchImageBuffer(url: string): Promise<Buffer | null> {
@@ -50,6 +68,7 @@ export async function appendImagesToArchive(
 ): Promise<string[]> {
   const failed: string[] = [];
   const pending = new Map<number, Promise<Buffer | null>>();
+  let appendedBytes = 0;
   const fetchOne = async (img: DownloadImage) => {
     try {
       const url = await getPresignedDownloadUrl(img.r2_key, 3600);
@@ -72,9 +91,12 @@ export async function appendImagesToArchive(
     }
 
     // If the consumer drains slower than R2 feeds us, archiver's internal
-    // buffer grows without bound — hold appends until it drains. A destroyed
+    // queue grows without bound — hold appends until it drains. A destroyed
     // archive means the consumer went away: stop fetching.
-    while (archive.readableLength > BUFFER_HIGH_WATER && !archive.destroyed) {
+    while (
+      bytesHeldByArchive(archive, appendedBytes) > BUFFER_HIGH_WATER &&
+      !archive.destroyed
+    ) {
       await new Promise((r) => setTimeout(r, 50));
     }
     if (archive.destroyed) return failed;
@@ -84,11 +106,13 @@ export async function appendImagesToArchive(
     const folders = sectionsByImage.get(img.id);
     if (folders && folders.length > 0) {
       for (const folder of folders) {
+        appendedBytes += buffer.length;
         archive.append(buffer, {
           name: `${safeFolder(folder)}/${img.original_filename}`,
         });
       }
     } else {
+      appendedBytes += buffer.length;
       archive.append(buffer, { name: img.original_filename });
     }
 
