@@ -18,9 +18,9 @@ async function main() {
   const { data: ev, error } = await s.from("events").select("user_id").eq("id", eventId).single();
   if (error) throw error;
   const t0 = Date.now();
-  const r = await proposeHighlights(s, eventId, ev.user_id, { count: Number(countA), coverage: true, poolExtra: 0 });
+  const r = await proposeHighlights(s, eventId, ev.user_id, { count: Number(countA), coverage: true, poolExtra: 0, countPeople: true });
   const ids = r.proposals.slice(0, Number(countA)).map((p) => p.frames[p.chosenIndex].id);
-  console.log("seconds", ((Date.now() - t0) / 1000).toFixed(1), "picks", ids.length, "ranker", r.ranker, "ruledOut", JSON.stringify((r as { ruledOut?: unknown }).ruledOut ?? null), "notes", JSON.stringify((r as { notes?: unknown }).notes ?? null), "relaxed", JSON.stringify((r as { relaxed?: unknown }).relaxed ?? null));
+  console.log("seconds", ((Date.now() - t0) / 1000).toFixed(1), "picks", ids.length, "ranker", r.ranker, "ruledOut", JSON.stringify((r as { ruledOut?: unknown }).ruledOut ?? null), "notes", JSON.stringify((r as { notes?: unknown }).notes ?? null), "relaxed", JSON.stringify((r as { relaxed?: unknown }).relaxed ?? null), "peopleAvailable", r.peopleAvailable);
   fs.writeFileSync(out, JSON.stringify(ids));
 }
 main().catch((e) => { console.error(e); process.exit(1); });

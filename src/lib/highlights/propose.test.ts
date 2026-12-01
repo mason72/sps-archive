@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { HIGHLIGHT_SAME_PERSON, readFaces, subjectNameKeys, timelineSample } from "./propose";
+import { countPeopleAvailable, HIGHLIGHT_SAME_PERSON, readFaces, subjectNameKeys, timelineSample } from "./propose";
+import { groupIntoMoments, type Moment, type MomentInput } from "./moments";
 
 const img = (id: string, file: string, parsed: string | null = null) => ({
   id,
@@ -174,5 +175,82 @@ describe("directionSignature", () => {
     expect(directionSignature("u", [{ id: "s1", picks: 41 }, secs[1]])).not.toBe(directionSignature("u", secs));
     expect(directionSignature("u", [secs[0]])).not.toBe(directionSignature("u", secs));
     expect(directionSignature("other", secs)).not.toBe(directionSignature("u", secs));
+  });
+});
+
+describe("countPeopleAvailable (what one-per-person allows at all)", () => {
+  const DIM = 512;
+  // One unit direction per person; each frame of them is that direction plus
+  // a little noise, so frames of one person match far above the threshold and
+  // different people stay near zero.
+  let seed = 7;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  const unit = (v: number[]) => {
+    const n = Math.hypot(...v) || 1;
+    return v.map((x) => x / n);
+  };
+  const personDir = () => unit(Array.from({ length: DIM }, () => rand()));
+  const frameOf = (dir: number[]) => unit(dir.map((x) => x + rand() * 0.02));
+
+  const gallery = (people: number, framesEach: number) => {
+    const dirs = Array.from({ length: people }, () => personDir());
+    const faces = new Map<string, number[][]>();
+    const images = dirs.flatMap((d, p) =>
+      Array.from({ length: framesEach }, (_, f) => {
+        const id = `p${p}-f${f}`;
+        faces.set(id, [frameOf(d)]);
+        const row: MomentInput = { id, takenAt: new Date(Date.UTC(2026, 10, 20, 20, p, f)).toISOString(), score: 0 };
+        return row;
+      })
+    );
+    const moments = groupIntoMoments(images);
+    return { moments, facesOf: (m: Moment) => faces.get(m.frames[m.bestIndex].id) };
+  };
+
+  it("a 3-person sitting of 69 frames can give 3 picks (LOPEZ LAW GROUP)", () => {
+    const { moments, facesOf } = gallery(3, 23);
+    expect(moments.length).toBe(69);
+    expect(countPeopleAvailable(moments, facesOf)).toBe(3);
+  });
+
+  it("control: 30 people with 2 frames each can give 30", () => {
+    const { moments, facesOf } = gallery(30, 2);
+    expect(countPeopleAvailable(moments, facesOf)).toBe(30);
+  });
+
+  it("pairs shot before the portraits do not use people up (review: capture order counted 10 of 20)", () => {
+    const dirs = Array.from({ length: 20 }, () => personDir());
+    const faces = new Map<string, number[][]>();
+    const images: MomentInput[] = [];
+    // 20:00-20:09 ten pairs (people 2k and 2k+1), then 20:30-20:49 each portrait.
+    for (let k = 0; k < 10; k++) {
+      faces.set(`pair${k}`, [frameOf(dirs[2 * k]), frameOf(dirs[2 * k + 1])]);
+      images.push({ id: `pair${k}`, takenAt: new Date(Date.UTC(2026, 10, 20, 20, k)).toISOString(), score: 0.5 });
+    }
+    for (let p = 0; p < 20; p++) {
+      faces.set(`solo${p}`, [frameOf(dirs[p])]);
+      images.push({ id: `solo${p}`, takenAt: new Date(Date.UTC(2026, 10, 20, 20, 30 + p)).toISOString(), score: 0.1 });
+    }
+    const moments = groupIntoMoments(images);
+    expect(countPeopleAvailable(moments, (m: Moment) => faces.get(m.frames[m.bestIndex].id))).toBe(20);
+  });
+
+  it("a group shot counts on top of its people's portraits, whatever order they were shot in", () => {
+    const dirs = Array.from({ length: 3 }, () => personDir());
+    const faces = new Map<string, number[][]>();
+    const images: MomentInput[] = dirs.map((d, p) => {
+      faces.set(`solo${p}`, [frameOf(d)]);
+      return { id: `solo${p}`, takenAt: new Date(Date.UTC(2026, 10, 20, 20, p)).toISOString(), score: 0.9 };
+    });
+    faces.set("group", dirs.map(frameOf));
+    images.push({ id: "group", takenAt: new Date(Date.UTC(2026, 10, 20, 20, 10)).toISOString(), score: 0.1, tags: ["group"] });
+    const moments = groupIntoMoments(images);
+    // The picker can give all four: a group does not use its people up.
+    expect(countPeopleAvailable(moments, (m: Moment) => faces.get(m.frames[m.bestIndex].id))).toBe(4);
+  });
+
+  it("moments with no known face count for nothing, as the picker never takes them", () => {
+    const { moments } = gallery(3, 5);
+    expect(countPeopleAvailable(moments, () => undefined)).toBe(0);
   });
 });

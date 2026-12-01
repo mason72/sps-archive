@@ -207,6 +207,12 @@ export interface ProposeResult {
   relaxed: string[];
   /** Things a person should know about how the rules fit this shoot (e.g. "bw-baseline-high:0.070"). */
   notes: string[];
+  /**
+   * When the set came up short: about how many picks the gallery could give at
+   * all under one-per-person, with every taste and ban rule lifted (countPeopleAvailable).
+   * null when the set was not short, or the gallery is too big to count.
+   */
+  peopleAvailable: number | null;
 }
 
 /**
@@ -217,7 +223,13 @@ export async function proposeHighlights(
   supabase: SupabaseClient,
   eventId: string,
   ownerUserId: string,
-  opts: { count: number; coverage: boolean; poolExtra?: number }
+  opts: {
+    count: number;
+    coverage: boolean;
+    poolExtra?: number;
+    /** Count peopleAvailable when short. Only the auto-fill's alert needs it, and it reads extra faces. */
+    countPeople?: boolean;
+  }
 ): Promise<ProposeResult> {
   const images = await allEventImages(supabase, eventId, ownerUserId);
   if (!images.length) {
@@ -230,6 +242,7 @@ export async function proposeHighlights(
       ruledOut: {},
       relaxed: [],
       notes: [],
+      peopleAvailable: 0,
     };
   }
 
@@ -425,6 +438,29 @@ export async function proposeHighlights(
     }
   }
 
+  // Short even after relaxing: was it the rules, or does the gallery simply
+  // hold fewer people than the ask? A 3-person headshot sitting asked for 15
+  // gives 3, correctly, and alerted (LOPEZ LAW GROUP, 2026-11-30). Count what
+  // one-per-person allows with every rule lifted, so the auto-fill alerts only
+  // when the set is short of THAT. Only for a gallery small enough to read
+  // every face; a big one answers null and the alert judges it as before.
+  // Only the auto-fill asks (opts.countPeople): the review screens and /fill
+  // would pay the extra face reads for a number they never show. A failure
+  // here is a missing diagnostic, not a failed propose: null, and the alert
+  // judges by the count asked for.
+  let peopleAvailable: number | null = null;
+  if (opts.countPeople && picked.length < opts.count) {
+    try {
+      const everyone = buildMoments(ALL_BANS);
+      if (everyone.length <= PEOPLE_COUNT_MAX_MOMENTS) {
+        await shortlistOf(everyone, everyone.length, new Set()); // reads their faces
+        peopleAvailable = countPeopleAvailable(everyone, baseOpts.facesOf);
+      }
+    } catch {
+      peopleAvailable = null;
+    }
+  }
+
   // A black-and-white baseline this high means a backdrop that reads as black
   // and white (LinkedIn's silver sequins, 0.070) or an all-black-and-white
   // shoot. Diagnostic only, in the response: Mason (2026-11-16) said shoots are
@@ -466,7 +502,54 @@ export async function proposeHighlights(
     ruledOut,
     relaxed,
     notes,
+    peopleAvailable,
   };
+}
+
+/** Every ban rule's key: lifted all at once to count the people a gallery holds. */
+const ALL_BANS: ReadonlySet<string> = new Set(RULE_KEYS.filter((k) => HIGHLIGHT_RULES[k].kind === "ban"));
+
+/**
+ * Above this many candidate moments the people count is skipped: it reads every
+ * moment's faces, and a gallery this big has more people than any count asks
+ * for unless something is wrong, which is exactly when the alert should fire.
+ */
+export const PEOPLE_COUNT_MAX_MOMENTS = 400;
+
+/**
+ * About how many picks one-per-person allows from these moments, with no caps,
+ * crew budget or taste. Uses the picker's own rule (selectMoments, same face
+ * threshold), so "who is the same person" cannot disagree with the picks it is
+ * judging. Moments with no known face count for nothing, as the picker never
+ * takes them.
+ *
+ * ORDER matters, because the rule is greedy, and an undercount hides real
+ * alerts. Group shots go first: they never use people up for a portrait, but a
+ * portrait already in the set does block a group of mostly the same people.
+ * Then single portraits, then pairs, since a pair taken early uses up BOTH of
+ * its people's portraits. Best score first within each, no timeline coverage.
+ * Measured 2026-11-30: capture order counted a shoot that opened with ten pairs
+ * as 10 people instead of 20 (review); portraits-before-groups counted Anthropic
+ * Dinners SF as 26 against the picker's own 30. Still an estimate, so the
+ * alert only fires below HALF of it.
+ */
+export function countPeopleAvailable(
+  moments: Moment[],
+  facesOf: (m: Moment) => number[][] | undefined
+): number {
+  const ordered = moments.map((m) => {
+    const group = (m.frames[m.bestIndex].tags ?? []).includes("group");
+    // 0 = group shot, then by subject faces (1 = portrait, 2 = pair, ...).
+    const tier = group ? 0 : (facesOf(m)?.length ?? Number.MAX_SAFE_INTEGER);
+    // The photo's own score (a cosine) only breaks ties within a tier.
+    return { ...m, score: -tier + m.score * 1e-3 };
+  });
+  return selectMoments(ordered, ordered.length, {
+    coverage: false,
+    onePerPerson: true,
+    facesOf,
+    samePerson: HIGHLIGHT_SAME_PERSON,
+  }).length;
 }
 
 /**

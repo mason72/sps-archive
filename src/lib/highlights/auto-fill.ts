@@ -107,6 +107,7 @@ export async function fillPendingHighlights(
     count,
     coverage: true,
     poolExtra: 0,
+    countPeople: true, // the short alert judges against it
   });
   const imageIds = result.proposals
     .slice(0, count)
@@ -176,15 +177,31 @@ export async function fillPendingHighlights(
   // The claim is KEPT on purpose: releasing it would re-run this whole propose
   // every 30-minute sweep, forever, alerting each time. Guests never see an
   // empty section (the gallery payload drops it).
-  if (imageIds.length < Math.min(count, MIN_HIGHLIGHTS) || imageIds.length < count / 2) {
+  if (isShortSet(imageIds.length, count, result.peopleAvailable)) {
     const { reportSystemError } = await import("@/lib/monitoring/report");
     await reportSystemError(
       "highlights-auto-fill.short",
       new Error(`auto-filled ${imageIds.length} of ${count} Highlights`),
-      { eventId, sectionId: section.id, count, picks: imageIds.length, ruledOut: result.ruledOut, relaxed: result.relaxed, notes: result.notes }
+      { eventId, sectionId: section.id, count, picks: imageIds.length, peopleAvailable: result.peopleAvailable, ruledOut: result.ruledOut, relaxed: result.relaxed, notes: result.notes }
     );
   }
   return { status: "filled", picks: imageIds.length };
+}
+
+/**
+ * Whether a filled set is short enough to tell someone. Judged against what the
+ * gallery could give, not only the count asked for: one-per-person makes a
+ * 3-person headshot sitting a 3-pick set however high the toggle was set, and
+ * alerting on it (LOPEZ LAW GROUP, 15 asked, 3 given, 2026-11-30) would teach
+ * everyone to ignore this alert. `peopleAvailable` null means not counted (a big
+ * gallery): judge by the count alone, as before. An EMPTY set always alerts,
+ * even when no people were found: the owner is left an empty Highlights.
+ */
+export function isShortSet(picks: number, count: number, peopleAvailable: number | null): boolean {
+  if (count <= 0) return false;
+  if (picks === 0) return true;
+  const target = Math.min(count, peopleAvailable ?? count);
+  return picks < Math.min(target, MIN_HIGHLIGHTS) || picks < target / 2;
 }
 
 /** A person curated this section: stop managing it, keep their photos. */
