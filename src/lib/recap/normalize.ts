@@ -67,10 +67,12 @@ export function normalizeRecap(input: unknown): SpsRecap | null {
 }
 
 /**
- * Below this, the numbers stop being a story and the card stays out of the
- * email. A 12-person office headshot day is a fine job; "12 guests, 11 links,
- * 7 opened" is not something to lead a client email with. The recap page still
- * exists for the owner at any size.
+ * Below this the card starts OFF in the composer: "12 guests, 11 links, 7
+ * opened" is not something to lead a client email with by default. It is a
+ * default, not a ban (Mason, 2026-12-07, after two 15- and 18-guest holiday
+ * galleries went out without the card he expected): the photographer can
+ * switch it on for any event that has numbers. The recap page exists for the
+ * owner at any size.
  */
 export const RECAP_FLOOR = { guests: 20, links: 20 } as const;
 
@@ -80,6 +82,24 @@ export function recapPassesFloor(recap: SpsRecap | null): recap is SpsRecap {
     recap.guests >= RECAP_FLOOR.guests &&
     recap.linksSent >= RECAP_FLOOR.links
   );
+}
+
+/**
+ * Whether an email carries the recap card. The ONE rule, used by the send
+ * route (on the event row's own numbers) and by the composer (for the switch's
+ * starting position and the preview), so the preview and the mailed email
+ * cannot disagree.
+ *
+ * `requested` is the photographer's choice: true or false once they have
+ * touched the switch (or the client sent one), anything else for "not said".
+ * Not said means the floor decides: on at or above it, off below. An explicit
+ * yes mails any recap; an explicit no mails none.
+ */
+export function shouldMailRecap(recap: SpsRecap | null, requested: unknown): boolean {
+  if (!recap) return false;
+  if (requested === true) return true;
+  if (requested === false) return false;
+  return recapPassesFloor(recap);
 }
 
 /** Opened share of links sent, as a whole percent, or null when nothing was sent. */

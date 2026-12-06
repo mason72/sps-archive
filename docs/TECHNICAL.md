@@ -504,8 +504,14 @@ the buyer had seen a line item, never the delivery.
   "Refresh numbers" on the share page (`POST /api/events/[eventId]/recap`). A
   failed refresh keeps what is stored. Contract: `src/lib/recap/types.ts`;
   `normalizeRecap()` is the ONE parse point.
-- **Floor.** `RECAP_FLOOR` (20 guests, 20 galleries): below it the email keeps
-  the card out and the composer hides the toggle; the page still works.
+- **Floor (a default, not a ban, since 2026-12-07).** `RECAP_FLOOR` (20
+  guests, 20 galleries) decides where the composer's "Include the delivery
+  recap" switch STARTS: on at or above it, off below with a one-line reason.
+  Any event with numbers gets the switch. `shouldMailRecap(recap, requested)`
+  is the one rule, used by the composer (switch and preview) and the send
+  route: explicit true mails any recap, explicit false none, anything else
+  defers to the floor. It used to be a ban with no switch, and two 15- and
+  18-guest holiday galleries went out without the card Mason expected.
 - **Email.** `recapCard()` in `src/lib/email/shell.ts`, after the gallery
   block, before the guest-list card. Table cells for the bars (Gmail strips
   SVG), tiles that go 2×2 at phone width. `includeRecap` on `/api/emails/send`

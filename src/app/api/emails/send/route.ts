@@ -8,7 +8,7 @@ import { waitForCoverRaster } from "@/lib/cover/pool";
 import { normalizeCoverSettings, coverNeedsRaster } from "@/types/event-settings";
 import { resolveShareImageScope } from "@/lib/gallery/share-scope";
 import { hashToken, readGuestList } from "@/lib/guest-list/store";
-import { normalizeRecap, recapPassesFloor } from "@/lib/recap/normalize";
+import { normalizeRecap, shouldMailRecap } from "@/lib/recap/normalize";
 import type { SpsRecap } from "@/lib/recap/types";
 import { timingSafeEqual } from "node:crypto";
 
@@ -82,12 +82,13 @@ export async function POST(request: NextRequest) {
       typeof body.guestListMessage === "string"
         ? body.guestListMessage.slice(0, 300)
         : null;
-    // The delivery recap card. Defaults ON, and like the credentials this is
-    // only the REQUEST: the numbers are read below from the owner's own event
-    // row (`events.recap`, the archive's snapshot of SPS), never from the
+    // The delivery recap card. Like the credentials this is only the REQUEST:
+    // the numbers are read below from the owner's own event row
+    // (`events.recap`, the archive's snapshot of SPS), never from the
     // composer's payload, so a compromised composer cannot mail a client
-    // invented statistics styled as the studio's own.
-    const includeRecap = body.includeRecap !== false;
+    // invented statistics styled as the studio's own. Kept raw: true, false
+    // and "not said" mean different things to `shouldMailRecap`.
+    const includeRecap: unknown = body.includeRecap;
 
     if (!recipients || !Array.isArray(recipients) || recipients.length === 0) {
       return NextResponse.json(
@@ -349,16 +350,16 @@ export async function POST(request: NextRequest) {
 
       // The recap rides only with a verified share: its CTA is the recap
       // page keyed by that share's slug, and a card about a gallery the email
-      // does not link to is a non sequitur. `recapPassesFloor` is the other
-      // gate: below 20 guests and 20 galleries the numbers are a job well
-      // done, not a story, and "12 guests, 7 opened" is not what a client
-      // email should lead with. The recap page still shows any size to the
-      // owner; the floor only decides what gets mailed. Generated types may
-      // lag migration 095, so the column is read off the row as unknown and
-      // parsed by the one reader.
-      if (includeRecap && verifiedGalleryUrl && verifiedSlug) {
+      // does not link to is a non sequitur. `shouldMailRecap` is the other
+      // gate, shared with the composer's preview: a recap at or above the
+      // floor (20 guests and 20 galleries) is mailed unless the photographer
+      // said no; one below it only when they said yes, because "12 guests, 7
+      // opened" should not lead a client email by default. Generated types
+      // may lag migration 095, so the column is read off the row as unknown
+      // and parsed by the one reader.
+      if (verifiedGalleryUrl && verifiedSlug) {
         const recapData = normalizeRecap((event as { recap?: unknown } | null)?.recap);
-        if (recapPassesFloor(recapData)) {
+        if (recapData && shouldMailRecap(recapData, includeRecap)) {
           emailRecap = {
             data: recapData,
             url: `${new URL(verifiedGalleryUrl).origin}/recap/${verifiedSlug}`,

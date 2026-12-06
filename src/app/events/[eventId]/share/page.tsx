@@ -14,7 +14,7 @@ import {
   type GuestListSelection,
 } from "@/components/email/GuestListAttachment";
 import { interpolateTemplate } from "@/lib/email/interpolate";
-import { normalizeRecap, recapPassesFloor } from "@/lib/recap/normalize";
+import { normalizeRecap, recapPassesFloor, shouldMailRecap, RECAP_FLOOR } from "@/lib/recap/normalize";
 import type { SpsRecap } from "@/lib/recap/types";
 import { RecapPanel, type RecapState } from "@/components/recap/RecapPanel";
 import { RecipientSuggestions } from "@/components/email/RecipientSuggestions";
@@ -73,15 +73,20 @@ function ShareComposePage() {
    *  has one and not the other, and the PIN is one the guest gets ASKED for. */
   const [includePin, setIncludePin] = useState(true);
   const [includePassword, setIncludePassword] = useState(true);
-  /** The SPS delivery recap, when the event has one that clears the floor
-   *  (`recapPassesFloor`). Null means no toggle: a card that would never be
-   *  mailed should not be offered. */
+  /** The SPS delivery recap, whenever the event has numbers. Null means no
+   *  switch. */
   const [recap, setRecap] = useState<SpsRecap | null>(null);
-  const [includeRecap, setIncludeRecap] = useState(true);
+  /** The photographer's choice, or null until they touch the switch. Null
+   *  lets the floor decide (on at 20+ guests and galleries, off below), and
+   *  a refresh that crosses the floor moves an untouched switch with it.
+   *  `shouldMailRecap` turns this into on/off, the same rule the send route
+   *  applies, so the switch, the preview and the mailed email agree. */
+  const [recapChoice, setRecapChoice] = useState<boolean | null>(null);
+  const includeRecap = shouldMailRecap(recap, recapChoice);
   /** Only an event pulled from SPS can have a recap; the panel hides otherwise. */
   const [spsLinked, setSpsLinked] = useState(false);
   const handleRecapState = useCallback((s: RecapState) => {
-    setRecap(s.passesFloor ? s.recap : null);
+    setRecap(s.recap);
   }, []);
   /** The SPS guest-list sheet. `token` is non-null only when one was attached
    *  in THIS session and the photographer wants it in this email. */
@@ -175,10 +180,10 @@ function ShareComposePage() {
           const gated = !!(sharing?.requirePinBulk || sharing?.requirePinIndividual);
           const p = sharing?.downloadPin;
           if (gated && typeof p === "string" && p.trim()) setDownloadPin(p.trim());
-          // Same floor the send route applies, so the toggle and the mailed
-          // email agree about whether there is a card at all.
+          // Any recap gets the switch; `shouldMailRecap` decides where it
+          // starts, with the same floor the send route applies.
           const parsedRecap = normalizeRecap(data.event?.recap);
-          if (recapPassesFloor(parsedRecap)) setRecap(parsedRecap);
+          if (parsedRecap) setRecap(parsedRecap);
           setSpsLinked(!!readSpsEventId(data.event?.settings ?? null));
         }
 
@@ -303,8 +308,9 @@ function ShareComposePage() {
           guestListToken: guestList.token,
           guestListMessage: guestList.message,
           // Request only, like the credentials: the server reads the recap
-          // off the event row and applies the floor itself.
-          includeRecap: !!recap && includeRecap,
+          // off the event row. Always an explicit true/false from here, so a
+          // below-floor card the photographer switched on is honored.
+          includeRecap,
         }),
       });
 
@@ -335,7 +341,6 @@ function ShareComposePage() {
     // left them.
     includePin,
     guestList,
-    recap,
     includeRecap,
     router,
   ]);
@@ -660,9 +665,8 @@ function ShareComposePage() {
                       )}
 
                       {/* ─── Include the delivery recap ─── */}
-                      {/* Only when the event has a recap that clears the
-                          floor the send route applies; below it there is no
-                          card to include, so there is no toggle. */}
+                      {/* Any event with numbers. Below the floor it starts
+                          off and says why; the photographer decides. */}
                       {recap && (
                         <div className="border border-stone-200 p-4">
                           <label htmlFor="include-recap-switch" className="flex cursor-pointer select-none items-start justify-between gap-4">
@@ -678,11 +682,19 @@ function ShareComposePage() {
                                 and how fast they arrived. Links to the full
                                 recap page.
                               </span>
+                              {!includeRecap && !recapPassesFloor(recap) && (
+                                <span className="block text-[11px] text-stone-500 mt-1.5 leading-relaxed">
+                                  Off to start: this event is under{" "}
+                                  {RECAP_FLOOR.guests} guests or{" "}
+                                  {RECAP_FLOOR.links} galleries. Switch it on if
+                                  the numbers tell the story you want.
+                                </span>
+                              )}
                             </span>
                             <button
                               id="include-recap-switch"
                               type="button"
-                              onClick={() => setIncludeRecap((v) => !v)}
+                              onClick={() => setRecapChoice(!includeRecap)}
                               role="switch"
                               aria-checked={includeRecap}
                               aria-label="Include the delivery recap in this email"
@@ -790,7 +802,7 @@ function ShareComposePage() {
                               : null
                           }
                           recap={
-                            recap && includeRecap && recapUrl
+                            includeRecap && recap && recapUrl
                               ? { data: recap, url: recapUrl }
                               : null
                           }

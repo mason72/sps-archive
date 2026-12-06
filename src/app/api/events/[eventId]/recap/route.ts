@@ -10,7 +10,7 @@ import { getPresignedDownloadUrl } from "@/lib/r2/client";
  * The owner's view of an event's delivery recap.
  *
  *   GET  → the stored snapshot (or null), when it was fetched, and whether it
- *          clears the floor the email card requires.
+ *          clears the floor (where the email's recap switch starts).
  *   POST → re-fetch from SPS and store ("Refresh numbers" on the share page).
  *          A refresh that fails leaves the stored snapshot alone and says why.
  *

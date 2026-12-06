@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   normalizeRecap,
   recapPassesFloor,
+  shouldMailRecap,
   recapOpenRate,
   formatSeconds,
   recapDays,
@@ -61,6 +62,36 @@ describe("recapPassesFloor", () => {
     expect(recapPassesFloor({ ...r, guests: 12 })).toBe(false);
     expect(recapPassesFloor({ ...r, linksSent: 19 })).toBe(false);
     expect(recapPassesFloor(null)).toBe(false);
+  });
+});
+
+describe("shouldMailRecap", () => {
+  const big = normalizeRecap(OKTANE_RECAP)!;
+  // 2026 YPO Holiday Event, 2026-12-06: 15 guests, 15 galleries. Mailed
+  // without the card because the floor was a ban, not a default.
+  const ypo = { ...big, guests: 15, guestsCheckedIn: 0, linksSent: 15 };
+
+  it("not said: the floor decides", () => {
+    expect(shouldMailRecap(big, undefined)).toBe(true);
+    expect(shouldMailRecap(ypo, undefined)).toBe(false);
+  });
+
+  it("an explicit yes mails a small event's recap", () => {
+    expect(shouldMailRecap(ypo, true)).toBe(true);
+  });
+
+  it("an explicit no keeps even a big recap out", () => {
+    expect(shouldMailRecap(big, false)).toBe(false);
+  });
+
+  it("only a real boolean counts as a choice", () => {
+    expect(shouldMailRecap(ypo, "true")).toBe(false);
+    expect(shouldMailRecap(ypo, 1)).toBe(false);
+    expect(shouldMailRecap(big, null)).toBe(true);
+  });
+
+  it("no recap, no card, whatever was asked", () => {
+    expect(shouldMailRecap(null, true)).toBe(false);
   });
 });
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { formatCount, formatSeconds, recapOpenRate, RECAP_FLOOR } from "@/lib/recap/normalize";
+import { formatCount, formatSeconds, recapOpenRate } from "@/lib/recap/normalize";
 import type { SpsRecap } from "@/lib/recap/types";
 
 /**
@@ -15,6 +15,7 @@ import type { SpsRecap } from "@/lib/recap/types";
 export interface RecapState {
   recap: SpsRecap | null;
   fetchedAt: string | null;
+  /** At or above RECAP_FLOOR: where the composer's switch starts. */
   passesFloor: boolean;
   clientLogoUrl?: string | null;
 }
@@ -138,12 +139,6 @@ export function RecapPanel({
       ) : (
         <p className="mt-4 text-sm text-stone-600">
           No numbers yet. Refresh pulls them from SimplePhotoShare for a linked event.
-        </p>
-      )}
-
-      {r && !state?.passesFloor && (
-        <p className="mt-3 text-xs text-stone-500">
-          Under {RECAP_FLOOR.guests} guests or {RECAP_FLOOR.links} galleries, so the email keeps the card out. The page still works.
         </p>
       )}
 

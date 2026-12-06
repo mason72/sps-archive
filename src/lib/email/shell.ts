@@ -588,8 +588,9 @@ export interface EmailShellOptions {
    * SPS numbers (`events.recap`, read through `normalizeRecap`), handed over
    * by the send route from the owner's own event row, never from the
    * composer's payload. `url` is the recap page, built from the verified
-   * share slug. The route decides whether the numbers clear the floor that
-   * makes them worth a client's attention; this only renders what it is given.
+   * share slug. The route decides whether the card goes (`shouldMailRecap`:
+   * the photographer's switch, else the floor); this only renders what it is
+   * given.
    */
   recap?: { data: SpsRecap; url: string } | null;
 }
