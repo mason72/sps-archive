@@ -60,7 +60,14 @@ import {
   fetchPostcardImage,
   fetchPostcardVideo,
 } from "./fetch-image";
-import { pickCrewMatches, type CrewInPhoto, type CrewRosterEntry } from "./crew-match";
+import {
+  pickCrewMatches,
+  pickCrewSuggestions,
+  type CrewInPhoto,
+  type CrewRosterEntry,
+  type CrewSuggestion,
+} from "./crew-match";
+import { addTaggedFace, FACE_NOT_IN_ARCHIVE } from "@/lib/crew-faces/store";
 import {
   claimOutcome,
   ingestDecision,
@@ -815,6 +822,8 @@ export interface PostcardDetail {
   image_id: string;
   aesthetic_score: number | null;
   crew: CrewInPhoto[];
+  /** Faces just under the auto bar, offered to a human as "Is this X?" (never a tag by themselves). */
+  crew_suggestions: CrewSuggestion[];
   published_target: string | null;
   published_at: string | null;
   /** The client gallery holding this postcard's BTS copy, if placed. */
@@ -827,6 +836,7 @@ export async function postcardDetail(db: ScoutDb, postcardId: string): Promise<P
   const status = postcardStatus(image);
 
   let crew: CrewInPhoto[] = [];
+  let crew_suggestions: CrewSuggestion[] = [];
   // A clip has no detected faces (the face lane reads images), so no crew.
   if (status === "ready" && image.media_type !== "video") {
     const ownerId = await loadOwnerUserId(db);
@@ -849,6 +859,7 @@ export async function postcardDetail(db: ScoutDb, postcardId: string): Promise<P
       for (const p of people ?? []) roster.set(p.id, p);
     }
     crew = pickCrewMatches(rows, roster);
+    crew_suggestions = pickCrewSuggestions(rows, roster, crew);
   }
 
   return {
@@ -857,10 +868,56 @@ export async function postcardDetail(db: ScoutDb, postcardId: string): Promise<P
     image_id: link.image_id,
     aesthetic_score: image.aesthetic_score ?? null,
     crew,
+    crew_suggestions,
     published_target: link.published_target,
     published_at: link.published_at,
     client_event_id: link.client_event_id ?? null,
   };
+}
+
+/**
+ * A person in Scout answered "yes, that's X" to a suggestion: teach the identity engine that exact
+ * face, the same way a tag in the crew panel does (`confirmed-suggestion`), so the next photo of
+ * them clears the bar on its own. Scout decides who may answer (an admin, or the person themselves);
+ * here the face must be IN this postcard's photo and the email must name exactly one crew member.
+ * Idempotent: a second yes for the same face returns the same reference.
+ */
+export async function confirmCrewFace(
+  db: ScoutDb,
+  postcardId: string,
+  faceId: string,
+  email: string,
+  tag: typeof addTaggedFace = addTaggedFace
+): Promise<{ crew_face_id: string; display_name: string }> {
+  const link = await requireLink(db, postcardId);
+  const { data: face, error: faceErr } = await db
+    .from("faces")
+    .select("id, image_id")
+    .eq("id", faceId)
+    .maybeSingle();
+  if (faceErr) throw faceErr;
+  if (!face || face.image_id !== link.image_id) {
+    throw new ScoutIntegrationError("That face is not in this postcard's photo.", 404);
+  }
+  const ownerId = await loadOwnerUserId(db);
+  // Compared in code, not with ilike: "_" in an email is a LIKE wildcard. The roster is small.
+  const { data: people, error: crewErr } = await db
+    .from("crew")
+    .select("id, display_name, primary_email")
+    .eq("user_id", ownerId);
+  if (crewErr) throw crewErr;
+  const want = email.trim().toLowerCase();
+  const hits = (people ?? []).filter((p) => (p.primary_email ?? "").trim().toLowerCase() === want);
+  if (hits.length === 0) throw new ScoutIntegrationError("No crew member in Pixeltrunk has that email.", 404);
+  if (hits.length > 1) throw new ScoutIntegrationError("More than one crew member has that email.", 409);
+  const made = await tag(db, { userId: ownerId, crewId: hits[0].id, faceId, source: "confirmed-suggestion" });
+  if (!made.ok) {
+    // addTaggedFace reports a refusal and a database failure the same way. Only the refusal is final
+    // (422: Scout stops retrying); anything else is 503, so a bad minute is retried, never lost.
+    const refusal = made.error === FACE_NOT_IN_ARCHIVE;
+    throw new ScoutIntegrationError(made.error, refusal ? 422 : 503);
+  }
+  return { crew_face_id: made.id, display_name: hits[0].display_name };
 }
 
 // ── publish / unpublish ────────────────────────────────────────────────────
