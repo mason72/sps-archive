@@ -844,6 +844,89 @@ sections" keeps `scout-gig` sections (`rebuildKeepReason`).
 
 ---
 
+## 9c. Books integration (built 2026-12-07, not yet deployed)
+
+TDP Books (the studio's proposal and inbox app, repo `~/Projects/TDP/tdp-books`)
+hears from guests who want the photos taken of them at an event. Books works
+out which SimplePhotoShare event the guest was at and which SPS photos are
+theirs, then asks Pixeltrunk for a link to exactly those photos and emails it.
+Code: `src/lib/books-integration/`, route
+`src/app/api/integrations/books/guest-share/`. No migration.
+
+**Auth.** Header `X-Books-Key`, compared in constant time with
+`BOOKS_INTEGRATION_KEY` (`requireBooksKey()`, the Scout gate's shape with its
+own header and key). Unset = 503; missing or wrong = 401. The proxy lists
+exactly `/api/integrations/books/` as public. Not rate-limited (neither are the
+Scout or site routes). Every answer is `Cache-Control: private, no-store`.
+
+**Owner.** The same rule as Scout: the `user_id` of the `tdp-website` gallery,
+looked up per request. An event of any other account is "not on Pixeltrunk".
+
+**`POST /api/integrations/books/guest-share`**
+
+Body: `{spsEventId: uuid, spsImageIds: uuid[] (0 to 500), guestKey, label?}`.
+`guestKey` is an opaque hash Books derives from the guest's email (16 to 128
+characters of `A-Z a-z 0-9 _ - + / = . :`, so never an address); `label` is at
+most 80 characters. Anything else is a 400.
+
+200 answers:
+
+| `status` | Meaning | Other fields |
+| --- | --- | --- |
+| `event_not_on_pixeltrunk` | No event of the studio account has `settings.spsEventId` equal to `spsEventId`. | none |
+| `ok` | The guest's link. | `event`, `share`, `gallery`, `unmatchedCount` |
+| `no_photos_matched` | Event found, none of the SPS ids are in it. | `event`, `share: null`, `gallery`, `unmatchedCount` |
+| `sharing_expired` | Event found and photos matched, but the event's own share expiry (`settings.sharing.expiresAt`) has passed, so no new link is made. | `event`, `share: null`, `gallery`, `unmatchedCount` |
+
+`event` is `{id, name, eventDate}`; `share` is `{url, imageCount,
+passwordProtected, expiresAt}`; `gallery` is `{url, passwordProtected,
+selfieSearch}` or null; `unmatchedCount` is how many of the SPS ids have no
+photo in this event. A failed database read is a 500 (reported to
+`system_errors`), never `no_photos_matched`.
+
+**How it works.**
+
+- SPS ids map to Pixeltrunk photos through `images.sps_image_id`, inside the one
+  event only, read 100 ids at a time. A photo still being processed is included;
+  the gallery shows it once its thumbnail exists.
+- The share is an ordinary `selection` share with the event's posture, the way
+  the share dialog makes one (`useEventDefaults`): password (hashed here),
+  download PIN (`resolveSharePins`), allow-download, allow-favorites and expiry
+  from `settings.sharing`. `custom_message` is left empty. After that the
+  gallery-password and download-PIN routes keep those two gates in step with
+  the event, as for every active share; a later change to the event's expiry
+  does not reach a share that already exists (true of every share).
+- **One share per (event, guest), with no column for it.** The slug is derived:
+  the first 16 base64url characters of
+  `HMAC-SHA256(BOOKS_INTEGRATION_KEY, "books-guest-share:v1|<eventId>|<guestKey>|<generation>")`.
+  The same guest asking again computes the same slug, so the lookup is one read
+  and the unique index on `shares.slug` settles two requests at once. The guest
+  key is never stored. A repeat call returns the same link and rewrites
+  `image_ids` when the mapped set changed.
+- A share the owner switched off (or that expired) is left alone; the next
+  request uses generation 1, 2, ... up to 8, then answers 409.
+- **Rotating `BOOKS_INTEGRATION_KEY` changes every derived slug.** Old links keep
+  working, but a guest who asks again gets a new link, and the old one stays
+  live until someone switches it off.
+- `gallery` is the event's newest active, unexpired `full` share (the pick the
+  share and recap screens make). It is never created here. `selfieSearch` is
+  `selfieSearchAvailable()`: the owner's toggle and "this event has faces".
+- Links use `NEXT_PUBLIC_APP_URL`; in a production build a value that is not
+  https or that names a local address falls back to `https://app.pixeltrunk.com`
+  (`booksPublicBaseUrl`).
+- The log line holds ids and counts only (no slug, guest key or label). A new
+  share writes a `share_created` activity row with `metadata = {via: "books",
+  imageCount, label}`.
+
+**What the guest can reach with the link.** Their photos only: every guest
+route narrows a selection share to its `image_ids` (`share-scope.ts`), and a
+link they mint from it can only hold a subset. The link also opens
+`/recap/<slug>` when the event has a delivery recap (event-wide counts, no
+names). The response's `gallery` link is the whole event; Books decides whether
+to send it.
+
+---
+
 ## 10. Design System
 
 - **Fonts:** `font-brand` (Libre Baskerville — wordmark only), `font-editorial` (Playfair Display — headlines), `font-sans` (Inter — body).
@@ -888,6 +971,10 @@ INNGEST_SIGNING_KEY=
 
 # Scout integration (section 9b). Unset = every /api/integrations/scout route answers 503.
 SCOUT_INTEGRATION_KEY=
+
+# Books integration (section 9c). Unset = every /api/integrations/books route answers 503.
+# Also the key guest-share slugs are derived under: rotating it changes them.
+BOOKS_INTEGRATION_KEY=
 ```
 
 > Verify the exact Stripe/Resend variable names against `.env.example` and the code in `src/lib/stripe` and `src/lib/email` before relying on this list — the AI/Supabase/R2 vars are confirmed in code.
