@@ -514,7 +514,7 @@ the buyer had seen a line item, never the delivery.
   18-guest holiday galleries went out without the card Mason expected.
 - **Email.** `recapCard()` in `src/lib/email/shell.ts`, after the gallery
   block, before the guest-list card. Table cells for the bars (Gmail strips
-  SVG), tiles that go 2×2 at phone width. `includeRecap` on `/api/emails/send`
+  SVG), tiles two to a row (2 × 2) at every width from ~342px up, one per row below. `includeRecap` on `/api/emails/send`
   is a request; the server reads the recap from the owner's event row.
 - **Page.** `/recap/[slug]` → `RecapExperience`, data from
   `GET /api/recap/[slug]` (`resolveRecap()`), share-gated like the gallery

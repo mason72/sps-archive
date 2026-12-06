@@ -397,6 +397,15 @@ describe("renderEmailContent delivery recap", () => {
     expect(html).toContain("Galleries delivered, by hour");
   });
 
+  it("lays the tiles out two to a row, in Outlook's ghost table too", () => {
+    // 2026-12-07: widths of 100% / count went 3 + 1 in the composer's narrow
+    // preview. Every tile is half width, and Outlook gets two rows of two.
+    const html = renderEmailContent({ body: "hi", recap: withRecap() });
+    expect(count(html, 'class="recap-tile" style="display:inline-block;width:50.00%;')).toBe(4);
+    expect(count(html, '<td width="50.00%" valign="top">')).toBe(4);
+    expect(count(html, "<!--[if mso]></tr><tr><![endif]-->")).toBe(1);
+  });
+
   it("scales the bars to the busiest hour and draws the two series as one stacked cell", () => {
     const html = renderEmailContent({ body: "hi", recap: withRecap() });
     // The busiest hour (59 sent) is the full 72px: 42 opened in ink, 17 grey above it.

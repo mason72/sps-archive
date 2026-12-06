@@ -380,12 +380,19 @@ function recapDayLabel(date: string): string {
 }
 
 /**
- * Narrower than this a tile wraps to the next line. 100px holds "photographed"
- * at 11px and "5,119" at 24px with room; four of them need 400px, which the
- * 560px email has (438px inside the box) and a 375px phone does not (229px),
- * so the row is four across on a laptop and two by two on a phone.
+ * Narrower than this a tile drops to one per row. 100px holds "photographed"
+ * at 11px and "5,119" at 24px with room. Measured 2026-12-07: two per row hold
+ * from a ~342px-wide window up (a 375px phone gives a 233px box), and the
+ * composer's preview column is ~250px. Lowering this to keep 2 x 2 on a 320px
+ * screen does not work: at 84px "12,345" overflows its tile by 11px.
  */
 const RECAP_TILE_MIN = 100;
+
+/** Tiles per row. Fixed at two since 2026-12-07 (Mason): a width-driven row of
+ *  four went 3 + 1 in the composer's narrow preview, stranding "opened" alone
+ *  on a second line. Two per row reads the same in the preview, on a laptop and
+ *  on a phone; only a window under ~342px stacks them (see RECAP_TILE_MIN). */
+const RECAP_TILES_PER_ROW = 2;
 
 /**
  * The stat row: a number and the words under it, per tile.
@@ -394,16 +401,18 @@ const RECAP_TILE_MIN = 100;
  * longest words cannot break sum to about 300px, and a table never shrinks
  * below its content, so the whole email grew 65px past a 375px viewport (the
  * control render without the card was exactly 375). Inline-block divs with a
- * percentage width and a minimum wrap instead, two by two, inside one white
- * box. Outlook has no inline-block, so a ghost table (read by Outlook alone)
- * gives it four real cells. The wrapper zeroes its font size so the
+ * half width and a minimum wrap instead, two by two, inside one white box.
+ * Outlook has no inline-block, so a ghost table (read by Outlook alone) gives
+ * it real cells, two to a row. The wrapper zeroes its font size so the
  * whitespace between the divs is not a gap.
  */
 function recapTiles(tiles: Array<[string, string]>): string {
-  const pct = `${(100 / tiles.length).toFixed(2)}%`;
+  const pct = `${(100 / RECAP_TILES_PER_ROW).toFixed(2)}%`;
   const cells = tiles
     .map(
-      ([value, label]) => `
+      ([value, label], i) => `${
+        i > 0 && i % RECAP_TILES_PER_ROW === 0 ? "\n              <!--[if mso]></tr><tr><![endif]-->" : ""
+      }
               <!--[if mso]><td width="${pct}" valign="top"><![endif]-->
               <div class="recap-tile" style="display:inline-block;width:${pct};min-width:${RECAP_TILE_MIN}px;vertical-align:top;">
                 <div style="padding:12px 10px;">
