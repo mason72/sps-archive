@@ -13,6 +13,7 @@ import {
 } from "@/types/event-settings";
 import { coverGalleryFields } from "@/lib/cover/payload";
 import { selfieSearchAvailable } from "@/lib/faces/selfie-availability";
+import { isBooksGuestShare } from "@/lib/books-integration/marker";
 import { logActivity } from "@/lib/analytics/log";
 import { getOptionalUserId } from "@/lib/auth/helpers";
 import { detectStackable } from "@/lib/gallery/stackable";
@@ -293,11 +294,15 @@ export async function GET(
           .guestSearch !== false,
       // The toggle AND "this gallery has faces": one resolver, shared with
       // the search and warm-up routes so the button and its endpoint agree.
-      selfieSearch: await selfieSearchAvailable(
-        supabase,
-        share.event_id,
-        (eventSettings.sharing ?? {}) as { selfieSearch?: boolean }
-      ),
+      // Never on a link Books mailed to one guest (or one minted from it):
+      // the search routes answer 403 there, so the button must not show.
+      selfieSearch:
+        !(await isBooksGuestShare(supabase, { slug, parent_share_id: share.parent_share_id })) &&
+        (await selfieSearchAvailable(
+          supabase,
+          share.event_id,
+          (eventSettings.sharing ?? {}) as { selfieSearch?: boolean }
+        )),
       // Opt-in (default off): an "All" tab across sections in the guest nav.
       showAllPhotos:
         ((eventSettings.sharing ?? {}) as { showAllPhotos?: boolean })

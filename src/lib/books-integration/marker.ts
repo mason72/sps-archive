@@ -17,6 +17,12 @@ import type { createServiceClient } from "@/lib/supabase/server";
 
 export const BOOKS_GUEST_SLUG_PREFIX = "bk-";
 const BOOKS_GUEST_SLUG = /^bk-[A-Za-z0-9_-]{16}$/;
+/**
+ * The same mark as a SQL `LIKE` pattern, for a query that has to leave Books
+ * shares out (`.not("slug", "like", BOOKS_GUEST_SLUG_LIKE)`): `bk-` and exactly
+ * sixteen more characters. A `nanoid(10)` slug is ten long, so it can never match.
+ */
+export const BOOKS_GUEST_SLUG_LIKE = `${BOOKS_GUEST_SLUG_PREFIX}${"_".repeat(16)}`;
 
 /** Pure: is this slug one the Books mint wrote? */
 export function isBooksGuestSlug(slug: string | null | undefined): boolean {

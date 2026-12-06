@@ -885,7 +885,13 @@ list into one request URL), else `invalid_body`.
 | `event_not_on_pixeltrunk` | No event of the studio account has `settings.spsEventId` equal to `spsEventId`. | none |
 | `ok` | The guest's link. | `event`, `share`, `gallery`, `unmatchedCount` |
 | `no_photos_matched` | Event found, none of the SPS ids are in it. | `event`, `share: null`, `gallery`, `unmatchedCount` |
-| `sharing_expired` | Event found and photos matched, but the event's own share expiry (`settings.sharing.expiresAt`) has passed. No link is made, and an existing one is not handed out again (it is left as it is, not rewritten). | `event`, `share: null`, `gallery`, `unmatchedCount` |
+| `sharing_expired` | Event found, but the event's own share expiry (`settings.sharing.expiresAt`) has passed. No link is made, and an existing one is not handed out again (it is left as it is, not rewritten). | `event`, `share: null`, `gallery: null`, `unmatchedCount` |
+
+The answers are decided in this order: `event_not_on_pixeltrunk`, then
+`link_disabled` (below), then `sharing_expired`, then `no_photos_matched`, then
+`ok`. So a guest whose link was switched off, and an event the owner has
+closed, never get `no_photos_matched` with its main-gallery link, even when
+none of the ids map.
 
 409 answer: `{status: "link_disabled"}` and nothing else. This guest's share
 exists and the owner switched it off, or it is past its own `expires_at`.
@@ -906,16 +912,25 @@ read is a 500 (reported to `system_errors`), never `no_photos_matched`.
 - SPS ids map to Pixeltrunk photos through `images.sps_image_id`, inside the one
   event only, read 100 ids at a time. A photo still being processed is included
   in the share; the gallery shows it once its thumbnail exists.
-- The share is an ordinary `selection` share with the event's posture, the way
-  the share dialog makes one (`useEventDefaults`): password (hashed here),
-  download PIN (`resolveSharePins`), allow-download, allow-favorites and expiry
-  from `settings.sharing`. `custom_message` is left empty.
+- The share is an ordinary `selection` share with the event's posture:
+  password (hashed here), allow-download, allow-favorites and expiry from
+  `settings.sharing`. `custom_message` is left empty.
+- **No download PIN, ever** (Mason, 2026-12-07: "download all for custom
+  galleries like that should not require a pin, even if the whole gallery
+  does"). The mint writes `download_pin` null and both `require_pin_*` false
+  whatever the event's settings say, and every later request clears a PIN that
+  got onto the share. The event's download-PIN write-through
+  (`src/lib/shares/pin-write-through.ts`, called by
+  `PUT /api/events/[eventId]/download-pin`) skips Books guest shares by the slug
+  mark and skips links minted from them, so a PIN change on the event cannot
+  put one back. A link a guest mints from a Books share copies its parent's PIN
+  fields through `derivedSharePins`, so it has none either.
 - **Every later request for the same guest re-applies that posture**, not only
   the photo set: the password (checked against the stored hash with
   `verifyPassword`, re-hashed only when it changed, cleared when the event has
-  none), expiry, allow-download, allow-favorites and the three PIN fields. Only
-  what differs is written, and the write is conditional on the share still
-  being active.
+  none), expiry, allow-download and allow-favorites, and the PIN fields are
+  cleared. Only what differs is written, and the write is conditional on the
+  share still being active.
 - **One share per (event, guest), with no column for it.** The slug is derived:
   `bk-` plus the first 16 base64url characters of
   `HMAC-SHA256(BOOKS_GUEST_SLUG_SECRET, "books-guest-share:v1|<eventId>|<guestKey>|0")`.
@@ -956,7 +971,8 @@ route narrows a selection share to its `image_ids` (`share-scope.ts`), and a
 link they mint from it can only hold a subset. Shut for a Books share and for
 links minted from it: `/recap/<slug>` and its cards (the event-wide delivery
 report) answer "not found", and selfie search and its warm-up answer 403
-(`isBooksGuestShare`). Semantic search stays, narrowed to the share. On every
+(`isBooksGuestShare`); the gallery payload says `selfieSearch: false` for them,
+so the button does not show. Semantic search stays, narrowed to the share. On every
 share of hand-picked photos, selfie search reports `matchedPerson` only when
 the match is inside the share. The response's `gallery` link is the whole
 event; Books decides whether to send it.

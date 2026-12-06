@@ -314,8 +314,24 @@ describe("resolveGuestShare: the guest's share", () => {
   });
 });
 
+describe("resolveGuestShare: a slug claimed mid-request by a share that is off", () => {
+  it("answers link_disabled and leaves the winner's row alone", async () => {
+    const slug = guestShareSlug(SECRET, EVT, GUEST);
+    db.beforeNextInsert = () => {
+      db.tables.shares.push({
+        id: "winner", slug, event_id: EVT, share_type: "selection", image_ids: [img(1)],
+        password_hash: null, expires_at: null, is_active: false, created_at: NOW.toISOString(),
+      });
+    };
+    const out = await run();
+    expect(out.body).toEqual({ status: "link_disabled" });
+    expect(db.tables.shares).toHaveLength(1);
+    expect(db.tables.shares[0]).toMatchObject({ is_active: false, image_ids: [img(1)] });
+  });
+});
+
 describe("resolveGuestShare: the event's sharing rules", () => {
-  it("inherits password, PIN, permissions and expiry, and never returns the password", async () => {
+  it("inherits password, permissions and expiry but never the download PIN, and never returns the password", async () => {
     seed({
       password: "hunter2-gallery",
       requirePinBulk: true,
@@ -332,9 +348,10 @@ describe("resolveGuestShare: the event's sharing rules", () => {
     expect(await verifyPassword("hunter2-gallery", row.password_hash)).toBe(true);
     expect(row.password_hash).not.toContain("hunter2-gallery");
     expect(row).toMatchObject({
-      download_pin: "4821",
-      require_pin_bulk: true,
-      require_pin_individual: true,
+      // Mason, 2026-12-07: a guest's own photos need no PIN, even when the gallery does.
+      download_pin: null,
+      require_pin_bulk: false,
+      require_pin_individual: false,
       allow_download: false,
       allow_favorites: false,
       expires_at: "2027-06-30T00:00:00.000Z",
@@ -391,6 +408,48 @@ describe("resolveGuestShare: the event's sharing rules", () => {
     // The switched-off share was not rewritten behind the owner's back.
     expect(db.updates.at(-1)).toMatchObject({ table: "shares", ids: [] });
     expect(db.tables.shares[0]).toMatchObject({ is_active: false, image_ids: [img(1), img(2)] });
+  });
+
+  it("answers link_disabled, not no_photos_matched, when no photo maps for a switched-off or expired link", async () => {
+    db.tables.shares.push({
+      id: "main", slug: "mainfull01", event_id: EVT, share_type: "full", is_active: true,
+      password_hash: null, expires_at: null, image_ids: null, created_at: "2026-11-21T00:00:00Z",
+    });
+    await run();
+    const guest = db.tables.shares.find((s) => s.share_type === "selection")!;
+    const writes = db.writes("shares").length;
+    for (const off of [{ is_active: false, expires_at: null }, { is_active: true, expires_at: "2026-12-01T00:00:00.000Z" }]) {
+      Object.assign(guest, off);
+      for (const ids of [[], [sps(4), sps(8)]]) {
+        const out = await run({ spsImageIds: ids });
+        // No event, and above all no link to the whole gallery.
+        expect(out.body).toEqual({ status: "link_disabled" });
+        expect(JSON.stringify(out.body)).not.toContain("mainfull01");
+      }
+    }
+    expect(db.writes("shares").length).toBe(writes);
+    // Control: the same empty request for a guest whose link is on is still "no photos", with the gallery.
+    Object.assign(guest, { is_active: true, expires_at: null });
+    expect((await run({ spsImageIds: [] })).body).toMatchObject({
+      status: "no_photos_matched",
+      gallery: { url: `${BASE}/gallery/mainfull01` },
+    });
+  });
+
+  it("answers sharing_expired, not no_photos_matched, when no photo maps and the event's expiry has passed", async () => {
+    seed({ expiresAt: "2026-12-01T00:00:00.000Z" });
+    // A whole-event share that is still open on its own terms.
+    db.tables.shares.push({
+      id: "main", slug: "mainfull01", event_id: EVT, share_type: "full", is_active: true,
+      password_hash: null, expires_at: null, image_ids: null, created_at: "2026-11-21T00:00:00Z",
+    });
+    for (const ids of [[], [sps(4)], [sps(1)]]) {
+      const out = await run({ spsImageIds: ids });
+      expect(out.body).toMatchObject({ status: "sharing_expired", share: null, gallery: null });
+      expect(JSON.stringify(out.body)).not.toContain("mainfull01");
+    }
+    expect(db.tables.shares).toHaveLength(1);
+    expect(selfieSearch).not.toHaveBeenCalled();
   });
 
   it("makes no link once the event's own expiry has passed", async () => {
@@ -480,7 +539,28 @@ describe("resolveGuestShare: an existing share follows the event's rules as they
     expect(db.tables.shares[0].password_hash).toBe(stored);
   });
 
-  it("re-syncs expiry, permissions and the PIN fields", async () => {
+  it("clears a download PIN that got onto the share, whatever the event's settings say", async () => {
+    setSharing({ downloadPin: "4821", requirePinBulk: true, requirePinIndividual: true });
+    await run();
+    // As the event's PIN write-through used to leave it.
+    Object.assign(db.tables.shares[0], { download_pin: "4821", require_pin_bulk: true, require_pin_individual: true });
+    const out = await run();
+    expect(db.tables.shares[0]).toMatchObject({
+      download_pin: null,
+      require_pin_bulk: false,
+      require_pin_individual: false,
+      image_ids: [img(1), img(2)],
+    });
+    expect(out.audit.updated).toBe(true);
+    // Each field on its own, so no one of the three can be left behind.
+    for (const field of [{ download_pin: "4821" }, { require_pin_bulk: true }, { require_pin_individual: true }]) {
+      Object.assign(db.tables.shares[0], field);
+      await run();
+      expect(db.tables.shares[0]).toMatchObject({ download_pin: null, require_pin_bulk: false, require_pin_individual: false });
+    }
+  });
+
+  it("re-syncs expiry and permissions, and stays PIN-free when the event gains a PIN", async () => {
     await run();
     expect(db.tables.shares[0]).toMatchObject({
       expires_at: null,
@@ -503,9 +583,9 @@ describe("resolveGuestShare: an existing share follows the event's rules as they
       expires_at: "2027-06-30T00:00:00.000Z",
       allow_download: false,
       allow_favorites: false,
-      download_pin: "4821",
-      require_pin_bulk: true,
-      require_pin_individual: true,
+      download_pin: null,
+      require_pin_bulk: false,
+      require_pin_individual: false,
       image_ids: [img(1), img(2)],
     });
     expect(out.body.share).toMatchObject({ expiresAt: "2027-06-30T00:00:00.000Z" });
@@ -694,7 +774,7 @@ describe("resolveGuestShare: a failed read is an error, never 'no photos'", () =
     let shareReads = 0;
     const realFrom = db.from.bind(db);
     db.from = (table: string) => {
-      // Reads of `shares` in a repeat call: the main gallery, the guest's share, then its children.
+      // Reads of `shares` in a repeat call: the guest's share, the main gallery, then its children.
       if (table === "shares" && ++shareReads === 3) db.failNext = { op: "select", table: "shares", error: boom };
       return realFrom(table);
     };

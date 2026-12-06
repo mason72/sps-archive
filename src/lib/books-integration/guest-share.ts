@@ -21,11 +21,19 @@
  *    itself is never stored, and without the secret a slug cannot be computed
  *    from one. The slug's `bk-` prefix is also how the rest of the app knows
  *    a Books share (`marker.ts`).
- *  - THE EVENT'S POSTURE APPLIES, exactly as it does to a selection share the
- *    owner makes from the share dialog (`useEventDefaults`): password, download
- *    PIN, allow-download, allow-favorites and expiry all come from
- *    `settings.sharing`, at the mint AND on every later request for the same
- *    guest. The password is hashed here and never returned.
+ *  - THE EVENT'S POSTURE APPLIES, as it does to a selection share the owner
+ *    makes from the share dialog: password, allow-download, allow-favorites
+ *    and expiry all come from `settings.sharing`, at the mint AND on every
+ *    later request for the same guest. The password is hashed here and never
+ *    returned.
+ *  - NO DOWNLOAD PIN, EVER (Mason, 2026-12-07: "download all for custom
+ *    galleries like that should not require a pin, even if the whole gallery
+ *    does"). A guest's own handful of photos is not the gallery, and the PIN
+ *    is the gallery-wide download secret (lesson 103). The mint writes none,
+ *    every later request clears one that got there, and the event's download-PIN
+ *    write-through skips these links (`shares/pin-write-through.ts`).
+ *  - A SWITCHED-OFF LINK AND A CLOSED EVENT ARE ANSWERED FIRST, before "no
+ *    photos matched": that answer carries the event's main gallery link.
  *  - A SHARE THE OWNER SWITCHED OFF STAYS OFF, and so does one past its own
  *    expiry. Nothing is minted in its place: the answer is `link_disabled`
  *    (HTTP 409) until a person switches the share back on.
@@ -36,11 +44,7 @@
 import { createHmac } from "node:crypto";
 import type { createServiceClient } from "@/lib/supabase/server";
 import { hashPassword, verifyPassword } from "@/lib/shares/hash";
-import {
-  DEFAULT_SHARING_SETTINGS,
-  resolveSharePins,
-  type SharingSettings,
-} from "@/types/event-settings";
+import { DEFAULT_SHARING_SETTINGS, type SharingSettings } from "@/types/event-settings";
 import { readSpsEventId } from "@/lib/sps-integration/event-link";
 import { WEBSITE_EVENT_SLUG } from "@/lib/site/gallery";
 import { BOOKS_GUEST_SLUG_PREFIX } from "./marker";
@@ -379,9 +383,8 @@ export async function resolveGuestShare(
   const shownCount = imageIds.filter((id) => displayable.has(id)).length;
   audit.unmatched = input.spsImageIds.filter((id) => !bySpsId.has(id)).length;
 
-  // ── 4. the event's main gallery, when one is already open (never created) ──
-  const gallery = await findOpenGallery(db, event.id, sharing, opts, now);
-
+  // ── 3. one selection share per (event, guest) ──
+  let gallery: GuestShareResponse["gallery"] = null;
   const done = (
     status: GuestShareStatus,
     share: GuestShareResponse["share"]
@@ -389,10 +392,6 @@ export async function resolveGuestShare(
     body: { status, event: eventOut, share, gallery, unmatchedCount: audit.unmatched },
     audit,
   });
-
-  if (imageIds.length === 0) return done("no_photos_matched", null);
-
-  // ── 3. one selection share per (event, guest) ──
   const shareOut = (row: Pick<ShareRow, "slug" | "password_hash" | "expires_at">) => ({
     url: `${opts.baseUrl}/gallery/${row.slug}`,
     imageCount: shownCount,
@@ -402,24 +401,51 @@ export async function resolveGuestShare(
   // Switched off, expired or gone: nothing about the event goes back either.
   const linkDisabled = (): GuestShareOutcome => ({ body: { status: "link_disabled" }, audit });
 
-  const pins = resolveSharePins({ useEventDefaults: true, event: sharing });
   const posture = {
     allow_download: sharing.allowDownload,
     allow_favorites: sharing.allowFavorites,
     expires_at: sharing.expiresAt || null,
-    download_pin: pins.downloadPin || null,
-    require_pin_bulk: pins.requirePinBulk,
-    require_pin_individual: pins.requirePinIndividual,
+    // Never the event's download PIN, whatever its settings say: see the header.
+    download_pin: null,
+    require_pin_bulk: false,
+    require_pin_individual: false,
+  };
+
+  /** Is this row the guest's share, and is it still on? Null when it may be used. */
+  const refusal = (row: ShareRow): GuestShareOutcome | null => {
+    if (row.event_id !== event.id || row.share_type !== "selection") {
+      // Not reachable by construction (the event id is inside the HMAC). If it
+      // ever happens, never hand this guest a link to something else.
+      throw new Error("Books guest share: derived slug belongs to a different share");
+    }
+    audit.shareId = row.id;
+    // Switched off by the owner, or past its own expiry: it stays that way, and
+    // nothing is minted beside it. Checked before anything is written.
+    return !row.is_active || isPast(row.expires_at, now) ? linkDisabled() : null;
   };
 
   const slug = guestShareSlug(opts.slugSecret, event.id, input.guestKey);
   let existing = await readShare(db, slug);
 
-  if (!existing) {
-    // The event's own expiry has passed: the owner closed sharing, and a
-    // link minted now would be dead on arrival.
-    if (isPast(sharing.expiresAt, now)) return done("sharing_expired", null);
+  // These two answers come BEFORE "no photos matched", which carries the
+  // event's main gallery link: a guest whose link the owner switched off, or
+  // an event the owner has closed, must not get that instead.
+  if (existing) {
+    const refused = refusal(existing);
+    if (refused) return refused;
+  }
+  // The event's own expiry has passed: the owner closed sharing. A link minted
+  // now would be dead on arrival; an existing one is not handed out again and
+  // is left exactly as it is (no write), like every other share of an event
+  // whose expiry moved. No main gallery link either.
+  if (isPast(sharing.expiresAt, now)) return done("sharing_expired", null);
 
+  // ── 4. the event's main gallery, when one is already open (never created) ──
+  gallery = await findOpenGallery(db, event.id, sharing, opts, now);
+
+  if (imageIds.length === 0) return done("no_photos_matched", null);
+
+  if (!existing) {
     const { data: minted, error: mintErr } = await db
       .from("shares")
       .insert({
@@ -446,25 +472,13 @@ export async function resolveGuestShare(
     if (!isUniqueViolation(mintErr)) throw new BooksShareWriteError("insert", mintErr);
     existing = await readShare(db, slug);
     if (!existing) throw new BooksShareWriteError("insert", mintErr);
+    const refused = refusal(existing);
+    if (refused) return refused;
   }
-
-  if (existing.event_id !== event.id || existing.share_type !== "selection") {
-    // Not reachable by construction (the event id is inside the HMAC). If it
-    // ever happens, never hand this guest a link to something else.
-    throw new Error("Books guest share: derived slug belongs to a different share");
-  }
-  audit.shareId = existing.id;
-
-  // Switched off by the owner, or past its own expiry: it stays that way, and
-  // nothing is minted beside it. Checked before anything is written.
-  if (!existing.is_active || isPast(existing.expires_at, now)) return linkDisabled();
-  // The owner has since closed sharing on the event: same answer as the mint.
-  // The share is left exactly as it is (no write), like every other share of
-  // an event whose expiry moved.
-  if (isPast(sharing.expiresAt, now)) return done("sharing_expired", null);
 
   // Bring the share to the event's posture as it is NOW, the way the mint
-  // would compute it. Only what differs is written.
+  // would compute it (and clear a download PIN that got onto it). Only what
+  // differs is written.
   const patch: Record<string, unknown> = {};
   if (!sameSet(existing.image_ids ?? [], imageIds)) patch.image_ids = imageIds;
   if (!sharing.password) {
