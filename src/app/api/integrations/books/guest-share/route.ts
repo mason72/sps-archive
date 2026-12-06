@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { BOOKS_NO_STORE, requireBooksKey } from "@/lib/books-integration/auth";
 import {
   BooksIntegrationError,
@@ -17,10 +17,13 @@ import { logActivity } from "@/lib/analytics/log";
  *
  * TDP Books asks for a link to one guest's photos at an SPS event that
  * Pixeltrunk has pulled. Server to server: `X-Books-Key` is the only gate
- * (503 when this server has no key, 401 on a missing or wrong one).
+ * (503 when this server has no key, 401 on a missing or wrong one). The
+ * route also needs `BOOKS_GUEST_SLUG_SECRET`, the key guest slugs are derived
+ * under (503 `not_configured` when it is unset or shorter than 16 characters).
  *
- * Body: { spsEventId: uuid, spsImageIds: uuid[] (0..500),
+ * Body: { spsEventId: uuid, spsImageIds: uuid[] (0..200),
  *         guestKey: opaque hash (16..128 chars, never an email), label?: string (<= 80) }
+ * A bad body is a 400 `{ error, code }`; more than 200 ids is code `too_many_photos`.
  *
  * 200: { status: "ok" | "no_photos_matched" | "sharing_expired",
  *        event: { id, name, eventDate },
@@ -28,9 +31,11 @@ import { logActivity } from "@/lib/analytics/log";
  *        gallery: { url, passwordProtected, selfieSearch } | null,
  *        unmatchedCount }
  *      or { status: "event_not_on_pixeltrunk" }
+ * 409: { status: "link_disabled" }: this guest's share was switched off, or
+ *      is past its own expiry. Nothing is minted in its place.
  *
  * Idempotent per (event, guestKey): a repeat returns the same link, with its
- * photos brought up to date. The rules live in
+ * photos and the event's sharing rules brought up to date. The rules live in
  * `src/lib/books-integration/guest-share.ts`. Never returns or logs a password.
  */
 export const runtime = "nodejs";
@@ -39,12 +44,29 @@ export const maxDuration = 30;
 const json = (body: unknown, status = 200) =>
   NextResponse.json(body, { status, headers: BOOKS_NO_STORE });
 
+/** Shorter than this is not a secret a slug should rest on. */
+const MIN_SLUG_SECRET_LENGTH = 16;
+
 export async function POST(request: Request) {
   const refused = requireBooksKey(request);
   if (refused) return refused;
 
+  // Its own secret, not the auth key: rotating the key must not move the links.
+  // After the key check, so an unauthenticated caller learns nothing from it.
+  const slugSecret = process.env.BOOKS_GUEST_SLUG_SECRET ?? "";
+  if (slugSecret.length < MIN_SLUG_SECRET_LENGTH) {
+    return json(
+      {
+        error:
+          "Books integration is not configured on this server (BOOKS_GUEST_SLUG_SECRET is unset or shorter than 16 characters).",
+        code: "not_configured",
+      },
+      503
+    );
+  }
+
   const parsed = parseGuestShareBody(await request.json().catch(() => undefined));
-  if (!parsed.ok) return json({ error: parsed.error }, 400);
+  if (!parsed.ok) return json({ error: parsed.error, code: parsed.code }, 400);
   const input = parsed.value;
 
   try {
@@ -53,8 +75,8 @@ export async function POST(request: Request) {
       global: { fetch: deadlineFetch(Number.POSITIVE_INFINITY, { perCallMs: 20_000 }) },
     });
     const { body, audit } = await resolveGuestShare(db, input, {
-      // requireBooksKey has already proved this is set.
-      secret: process.env.BOOKS_INTEGRATION_KEY!,
+      slugSecret,
+      // Throws (a reported 503) in a production build whose address is not production's.
       baseUrl: booksPublicBaseUrl(),
       selfieSearch: selfieSearchAvailable,
     });
@@ -65,17 +87,21 @@ export async function POST(request: Request) {
         ` matched=${audit.matched} unmatched=${audit.unmatched} created=${audit.created} updated=${audit.updated}`
     );
     if (audit.created && audit.eventId && audit.shareId) {
-      // Fire and forget, as for every other share. The label (a first name at
-      // most) is kept here so the owner can tell these links apart later.
-      void logActivity({
-        userId: audit.ownerId,
-        action: "share_created",
-        eventId: audit.eventId,
-        shareId: audit.shareId,
-        metadata: { via: "books", imageCount: audit.matched, label: input.label },
-      });
+      // after(), not a bare un-awaited call: a serverless function can be
+      // frozen the moment it answers, and the write would be dropped. The label
+      // (a first name at most) is kept here so the owner can tell these links apart.
+      const { ownerId, eventId, shareId, matched } = audit;
+      after(() =>
+        logActivity({
+          userId: ownerId,
+          action: "share_created",
+          eventId,
+          shareId,
+          metadata: { via: "books", imageCount: matched, label: input.label },
+        })
+      );
     }
-    return json(body);
+    return json(body, body.status === "link_disabled" ? 409 : 200);
   } catch (err) {
     if (err instanceof BooksIntegrationError) {
       if (err.status >= 500) {

@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { verifyPassword } from "@/lib/shares/hash";
+import { hashPassword, verifyPassword } from "@/lib/shares/hash";
 import { FakeBooksDb } from "./fake-db";
+import { isBooksGuestSlug } from "./marker";
 import {
   BooksIntegrationError,
-  MAX_SLUG_GENERATIONS,
+  BooksShareWriteError,
+  MAX_GUEST_SHARE_IMAGES,
   booksPublicBaseUrl,
   guestShareSlug,
   parseGuestShareBody,
@@ -12,7 +14,7 @@ import {
   type GuestShareInput,
 } from "./guest-share";
 
-const SECRET = "books-secret-0123456789abcdef";
+const SECRET = "books-slug-secret-0123456789abcdef";
 const OWNER = "00000000-0000-4000-8000-00000000000a";
 const STRANGER = "00000000-0000-4000-8000-00000000000b";
 const EVT = "00000000-0000-4000-8000-0000000000e1";
@@ -42,7 +44,13 @@ function seed(sharing: Record<string, unknown> = {}) {
     }
   );
   for (const n of [1, 2, 3]) {
-    db.tables.images.push({ id: img(n), event_id: EVT, sps_image_id: sps(n) });
+    db.tables.images.push({
+      id: img(n),
+      event_id: EVT,
+      sps_image_id: sps(n),
+      thumbnail_generated: true,
+      is_cover_upload: false,
+    });
   }
   // The same SPS photo id, filed under a different event: never ours to share.
   db.tables.images.push({ id: img(99), event_id: "other-event", sps_image_id: sps(4) });
@@ -58,7 +66,7 @@ const input = (over: Partial<GuestShareInput> = {}): GuestShareInput => ({
 
 const run = (over: Partial<GuestShareInput> = {}, now = NOW) =>
   resolveGuestShare(db as unknown as BooksDb, input(over), {
-    secret: SECRET,
+    slugSecret: SECRET,
     baseUrl: BASE,
     selfieSearch,
     now,
@@ -98,7 +106,7 @@ describe("parseGuestShareBody", () => {
       { ...good, spsImageIds: "x" },
       { ...good, spsImageIds: [sps(1), "nope"] },
       { ...good, spsImageIds: [sps(1), 7] },
-      { ...good, spsImageIds: Array.from({ length: 501 }, (_, i) => sps(i)) },
+      { ...good, spsImageIds: Array.from({ length: 201 }, (_, i) => sps(i)) },
       { ...good, guestKey: undefined },
       { ...good, guestKey: "short" },
       { ...good, guestKey: "x".repeat(129) },
@@ -110,54 +118,72 @@ describe("parseGuestShareBody", () => {
     for (const b of bad) expect(parseGuestShareBody(b), JSON.stringify(b)?.slice(0, 80)).toMatchObject({ ok: false });
   });
 
-  it("takes exactly 500 ids", () => {
-    const p = parseGuestShareBody({ ...good, spsImageIds: Array.from({ length: 500 }, (_, i) => sps(i)) });
-    expect(p.ok && p.value.spsImageIds.length).toBe(500);
+  it("takes exactly 200 ids, and refuses 201 with a reason code", () => {
+    expect(MAX_GUEST_SHARE_IMAGES).toBe(200);
+    const p = parseGuestShareBody({ ...good, spsImageIds: Array.from({ length: 200 }, (_, i) => sps(i)) });
+    expect(p.ok && p.value.spsImageIds.length).toBe(200);
+    const over = parseGuestShareBody({ ...good, spsImageIds: Array.from({ length: 201 }, (_, i) => sps(i)) });
+    expect(over).toMatchObject({ ok: false, code: "too_many_photos" });
+    expect(!over.ok && over.error).toMatch(/at most 200/);
+    // Every other refusal carries the general code.
+    expect(parseGuestShareBody({ ...good, spsEventId: "nope" })).toMatchObject({ ok: false, code: "invalid_body" });
   });
 });
 
 describe("booksPublicBaseUrl", () => {
-  it("uses the configured address, and production when none is set", () => {
+  it("is production when nothing is set, and the configured address outside a production build", () => {
     expect(booksPublicBaseUrl({ NODE_ENV: "production" })).toBe(BASE);
-    expect(booksPublicBaseUrl({ NEXT_PUBLIC_APP_URL: "https://staging.pixeltrunk.com/", NODE_ENV: "production" })).toBe(
-      "https://staging.pixeltrunk.com"
-    );
+    expect(booksPublicBaseUrl({ NEXT_PUBLIC_APP_URL: "  ", NODE_ENV: "production" })).toBe(BASE);
     expect(booksPublicBaseUrl({ NEXT_PUBLIC_APP_URL: "http://localhost:3002", NODE_ENV: "development" })).toBe(
       "http://localhost:3002"
     );
   });
 
-  it("never hands a production build a local or non-https address", () => {
+  it("answers a production build with the production address only", () => {
+    for (const v of [BASE, `${BASE}/`, "https://APP.pixeltrunk.com", `${BASE}/some/path`]) {
+      expect(booksPublicBaseUrl({ NEXT_PUBLIC_APP_URL: v, NODE_ENV: "production" }), v).toBe(BASE);
+    }
+  });
+
+  it("refuses every other address in a production build, never falling back to a link", () => {
     for (const v of [
+      "https://staging.pixeltrunk.com",
+      "https://pixeltrunk-git-some-branch.vercel.app",
+      "https://app.pixeltrunk.com.evil.example",
+      "https://evil.example/app.pixeltrunk.com",
+      "http://app.pixeltrunk.com",
+      "https://app.pixeltrunk.com:8443",
       "http://localhost:3002",
       "https://localhost:3002",
       "http://127.0.0.1:3000",
       "https://192.168.1.20",
-      "https://10.0.0.5",
       "https://studio.local",
-      "https://[::1]:3000",
-      "http://app.pixeltrunk.com",
       "not a url",
     ]) {
-      const out = booksPublicBaseUrl({ NEXT_PUBLIC_APP_URL: v, NODE_ENV: "production" });
-      expect(out, v).toBe(BASE);
-      expect(out).not.toMatch(/localhost|127\.0\.0\.1/);
+      let thrown: unknown = null;
+      try {
+        booksPublicBaseUrl({ NEXT_PUBLIC_APP_URL: v, NODE_ENV: "production" });
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown, v).toBeInstanceOf(BooksIntegrationError);
+      expect((thrown as BooksIntegrationError).status).toBe(503);
     }
   });
 });
 
 describe("guestShareSlug", () => {
-  it("is stable, and differs by event, guest, generation and secret", () => {
+  it("is stable, marked as a Books slug, and differs by event, guest and secret", () => {
     const a = guestShareSlug(SECRET, EVT, GUEST);
-    expect(a).toBe(guestShareSlug(SECRET, EVT, GUEST, 0));
-    expect(a).toMatch(/^[A-Za-z0-9_-]{16}$/);
+    expect(a).toBe(guestShareSlug(SECRET, EVT, GUEST));
+    expect(a).toMatch(/^bk-[A-Za-z0-9_-]{16}$/);
+    expect(isBooksGuestSlug(a)).toBe(true);
     const others = [
       guestShareSlug(SECRET, "another-event", GUEST),
       guestShareSlug(SECRET, EVT, GUEST + "0"),
-      guestShareSlug(SECRET, EVT, GUEST, 1),
       guestShareSlug(SECRET + "x", EVT, GUEST),
     ];
-    expect(new Set([a, ...others]).size).toBe(5);
+    expect(new Set([a, ...others]).size).toBe(4);
     expect(() => guestShareSlug("", EVT, GUEST)).toThrow();
   });
 });
@@ -327,32 +353,44 @@ describe("resolveGuestShare: the event's sharing rules", () => {
     expect(db.tables.shares[0]).toMatchObject({ download_pin: null, require_pin_bulk: false });
   });
 
-  it("leaves a share the owner switched off alone, and mints the next one", async () => {
-    const first = await run();
+  it("never mints over a share the owner switched off: link_disabled, nothing written", async () => {
+    await run();
     db.tables.shares[0].is_active = false;
-    const second = await run();
-    expect(second.body.status).toBe("ok");
-    expect(second.body.share!.url).toBe(`${BASE}/gallery/${guestShareSlug(SECRET, EVT, GUEST, 1)}`);
-    expect(second.body.share!.url).not.toBe(first.body.share!.url);
-    expect(db.tables.shares.map((s) => s.is_active)).toEqual([false, true]);
-    // And the new one is the idempotent answer from here on.
-    expect((await run()).body.share!.url).toBe(second.body.share!.url);
-    expect(db.tables.shares).toHaveLength(2);
+    const writes = db.writes("shares").length;
+    const second = await run({ spsImageIds: [sps(3)] });
+    // Nothing about the event or its main gallery rides along either.
+    expect(second.body).toEqual({ status: "link_disabled" });
+    expect(db.tables.shares).toHaveLength(1);
+    expect(db.tables.shares[0]).toMatchObject({ is_active: false, image_ids: [img(1), img(2)] });
+    expect(db.writes("shares").length).toBe(writes);
+    expect(second.audit).toMatchObject({ created: false, updated: false });
+    // And it stays the answer, however often Books asks.
+    expect((await run()).body).toEqual({ status: "link_disabled" });
+    expect(db.tables.shares).toHaveLength(1);
   });
 
-  it("stops rather than minting without end", async () => {
-    for (let g = 0; g < MAX_SLUG_GENERATIONS; g++) {
-      db.tables.shares.push({
-        id: `dead-${g}`,
-        slug: guestShareSlug(SECRET, EVT, GUEST, g),
-        event_id: EVT,
-        share_type: "selection",
-        image_ids: [img(1)],
-        is_active: false,
-      });
-    }
-    await expect(run()).rejects.toMatchObject({ status: 409 });
-    expect(db.tables.shares).toHaveLength(MAX_SLUG_GENERATIONS);
+  it("never mints over a share past its OWN expiry, even when the event has none now", async () => {
+    await run();
+    db.tables.shares[0].expires_at = "2026-12-01T00:00:00.000Z";
+    const writes = db.writes("shares").length;
+    const out = await run({ spsImageIds: [sps(3)] });
+    expect(out.body).toEqual({ status: "link_disabled" });
+    expect(db.tables.shares).toHaveLength(1);
+    expect(db.tables.shares[0]).toMatchObject({ expires_at: "2026-12-01T00:00:00.000Z", image_ids: [img(1), img(2)] });
+    expect(db.writes("shares").length).toBe(writes);
+  });
+
+  it("answers link_disabled when the owner switches the share off mid-request (the update matches no row)", async () => {
+    await run();
+    db.beforeNextUpdate = () => {
+      db.tables.shares[0].is_active = false;
+    };
+    const out = await run({ spsImageIds: [sps(3)] });
+    expect(out.body).toEqual({ status: "link_disabled" });
+    expect(out.audit.updated).toBe(false);
+    // The switched-off share was not rewritten behind the owner's back.
+    expect(db.updates.at(-1)).toMatchObject({ table: "shares", ids: [] });
+    expect(db.tables.shares[0]).toMatchObject({ is_active: false, image_ids: [img(1), img(2)] });
   });
 
   it("makes no link once the event's own expiry has passed", async () => {
@@ -372,6 +410,220 @@ describe("resolveGuestShare: the event's sharing rules", () => {
       is_active: true,
     });
     await expect(run()).rejects.toThrow(/different share/);
+  });
+
+  it("refuses a derived slug that somehow is not a selection share", async () => {
+    db.tables.shares.push({
+      id: "x",
+      slug: guestShareSlug(SECRET, EVT, GUEST),
+      event_id: EVT,
+      share_type: "full",
+      image_ids: null,
+      is_active: true,
+    });
+    await expect(run()).rejects.toThrow(/different share/);
+    // The whole-event share was not turned into this guest's link.
+    expect(db.writes("shares")).toEqual([]);
+    expect(db.tables.shares[0]).toMatchObject({ share_type: "full", image_ids: null });
+  });
+});
+
+describe("resolveGuestShare: an existing share follows the event's rules as they are now", () => {
+  const setSharing = (sharing: Record<string, unknown>) => {
+    db.tables.events.find((e) => e.id === EVT)!.settings = { spsEventId: SPS_EVT, sharing };
+  };
+
+  it("takes on a password the event gained, re-hashes a changed one, and leaves an unchanged one alone", async () => {
+    await run();
+    expect(db.tables.shares[0].password_hash).toBeNull();
+
+    setSharing({ password: "first-password" });
+    const gained = await run();
+    const hash1 = db.tables.shares[0].password_hash as string;
+    expect(await verifyPassword("first-password", hash1)).toBe(true);
+    expect(gained.body.share).toMatchObject({ passwordProtected: true });
+    expect(gained.audit.updated).toBe(true);
+
+    // Same password again: verified against the stored hash, nothing written.
+    const writes = db.writes("shares").length;
+    const same = await run();
+    expect(db.writes("shares").length).toBe(writes);
+    expect(db.tables.shares[0].password_hash).toBe(hash1);
+    expect(same.audit.updated).toBe(false);
+
+    setSharing({ password: "second-password" });
+    await run();
+    const hash2 = db.tables.shares[0].password_hash as string;
+    expect(hash2).not.toBe(hash1);
+    expect(await verifyPassword("second-password", hash2)).toBe(true);
+    expect(await verifyPassword("first-password", hash2)).toBe(false);
+  });
+
+  it("drops the password when the event no longer has one", async () => {
+    seed({ password: "hunter2-gallery" });
+    await run();
+    expect(db.tables.shares[0].password_hash).toBeTruthy();
+    setSharing({});
+    const out = await run();
+    expect(db.tables.shares[0].password_hash).toBeNull();
+    expect(out.body.share).toMatchObject({ passwordProtected: false });
+  });
+
+  it("keeps a stored hash that verifies the event password, whatever its salt", async () => {
+    seed({ password: "hunter2-gallery" });
+    await run();
+    const stored = await hashPassword("hunter2-gallery");
+    db.tables.shares[0].password_hash = stored;
+    const writes = db.writes("shares").length;
+    await run();
+    expect(db.writes("shares").length).toBe(writes);
+    expect(db.tables.shares[0].password_hash).toBe(stored);
+  });
+
+  it("re-syncs expiry, permissions and the PIN fields", async () => {
+    await run();
+    expect(db.tables.shares[0]).toMatchObject({
+      expires_at: null,
+      allow_download: true,
+      allow_favorites: true,
+      download_pin: null,
+      require_pin_bulk: false,
+      require_pin_individual: false,
+    });
+    setSharing({
+      expiresAt: "2027-06-30T00:00:00.000Z",
+      allowDownload: false,
+      allowFavorites: false,
+      downloadPin: "4821",
+      requirePinBulk: true,
+      requirePinIndividual: true,
+    });
+    const out = await run();
+    expect(db.tables.shares[0]).toMatchObject({
+      expires_at: "2027-06-30T00:00:00.000Z",
+      allow_download: false,
+      allow_favorites: false,
+      download_pin: "4821",
+      require_pin_bulk: true,
+      require_pin_individual: true,
+      image_ids: [img(1), img(2)],
+    });
+    expect(out.body.share).toMatchObject({ expiresAt: "2027-06-30T00:00:00.000Z" });
+    expect(out.audit.updated).toBe(true);
+    expect(JSON.stringify(out)).not.toContain("4821");
+
+    // Only what differs is written: the next call writes nothing.
+    const writes = db.writes("shares").length;
+    await run();
+    expect(db.writes("shares").length).toBe(writes);
+
+    // And the rules come off again when the event drops them.
+    setSharing({});
+    await run();
+    expect(db.tables.shares[0]).toMatchObject({
+      expires_at: null,
+      allow_download: true,
+      allow_favorites: true,
+      download_pin: null,
+      require_pin_bulk: false,
+      require_pin_individual: false,
+    });
+  });
+
+  it("answers sharing_expired for an existing share once the event's expiry has passed, writing nothing", async () => {
+    const first = await run();
+    setSharing({ expiresAt: "2026-12-01T00:00:00.000Z", password: "added-later" });
+    const writes = db.writes("shares").length;
+    const out = await run({ spsImageIds: [sps(3)] });
+    expect(out.body).toMatchObject({ status: "sharing_expired", share: null });
+    expect(JSON.stringify(out.body)).not.toContain(first.body.share!.url);
+    expect(db.writes("shares").length).toBe(writes);
+    expect(db.tables.shares[0]).toMatchObject({ image_ids: [img(1), img(2)], password_hash: null });
+  });
+});
+
+describe("resolveGuestShare: links minted from the guest's share", () => {
+  const child = (id: string, image_ids: string[], over: Record<string, unknown> = {}) => ({
+    id,
+    slug: `child-${id}`,
+    event_id: EVT,
+    share_type: "selection",
+    image_ids,
+    is_active: true,
+    parent_share_id: db.tables.shares[0].id,
+    ...over,
+  });
+
+  it("lose the photos the guest's share lost; a child left with none is switched off", async () => {
+    await run({ spsImageIds: [sps(1), sps(2), sps(3)] });
+    db.tables.shares.push(
+      child("keeps-both", [img(2), img(3)]),
+      child("loses-one", [img(1), img(2)]),
+      child("loses-all", [img(1)]),
+      child("already-off", [img(1), img(3)], { is_active: false }),
+      // Somebody else's child, holding the removed photo: not ours to touch.
+      child("other-parent", [img(1)], { parent_share_id: "some-other-share" })
+    );
+    const out = await run({ spsImageIds: [sps(2), sps(3)] });
+    expect(out.body.status).toBe("ok");
+    const by = (id: string) => db.tables.shares.find((s) => s.id === id)!;
+    expect(by("keeps-both")).toMatchObject({ image_ids: [img(2), img(3)], is_active: true });
+    expect(by("loses-one")).toMatchObject({ image_ids: [img(2)], is_active: true });
+    expect(by("loses-all")).toMatchObject({ image_ids: [], is_active: false });
+    // A switched-off child is narrowed too, so switching it back on shows nothing removed.
+    expect(by("already-off")).toMatchObject({ image_ids: [img(3)], is_active: false });
+    expect(by("other-parent")).toMatchObject({ image_ids: [img(1)], is_active: true });
+    // No removed photo is left on any link that came from this guest's share.
+    const parentId = db.tables.shares[0].id;
+    for (const s of db.tables.shares.filter((x) => x.parent_share_id === parentId)) {
+      expect(s.image_ids).not.toContain(img(1));
+    }
+  });
+
+  it("are finished by the next call when an earlier narrowing failed half way", async () => {
+    await run({ spsImageIds: [sps(1), sps(2)] });
+    db.tables.shares.push(child("c1", [img(1), img(2)]));
+    // The parent update lands; the child update fails.
+    let updates = 0;
+    const realFrom = db.from.bind(db);
+    db.from = (table: string) => {
+      const b = realFrom(table);
+      const realUpdate = b.update.bind(b);
+      b.update = (patch: Record<string, unknown>) => {
+        if (++updates === 2) db.failNext = { op: "update", table: "shares", error: { message: "timeout" } };
+        return realUpdate(patch);
+      };
+      return b;
+    };
+    await expect(run({ spsImageIds: [sps(2)] })).rejects.toBeInstanceOf(BooksShareWriteError);
+    expect(db.tables.shares[0].image_ids).toEqual([img(2)]);
+    expect(db.tables.shares[1].image_ids).toEqual([img(1), img(2)]);
+    // Same request again: the parent needs no write, the child is still narrowed.
+    db.from = realFrom;
+    await run({ spsImageIds: [sps(2)] });
+    expect(db.tables.shares[1].image_ids).toEqual([img(2)]);
+  });
+
+  it("writes nothing when every child is already inside the set", async () => {
+    await run();
+    db.tables.shares.push(child("c1", [img(1)]));
+    const writes = db.writes("shares").length;
+    await run();
+    expect(db.writes("shares").length).toBe(writes);
+  });
+});
+
+describe("resolveGuestShare: imageCount is what the gallery will show", () => {
+  it("leaves out a photo with no thumbnail yet and a cover upload, but still shares them", async () => {
+    db.tables.images.find((i) => i.id === img(2))!.thumbnail_generated = false;
+    db.tables.images.find((i) => i.id === img(3))!.is_cover_upload = true;
+    const out = await run({ spsImageIds: [sps(1), sps(2), sps(3)] });
+    expect(out.body.share!.imageCount).toBe(1);
+    expect(out.audit.matched).toBe(3);
+    expect(db.tables.shares[0].image_ids).toEqual([img(1), img(2), img(3)]);
+    // The thumbnail lands: the same link now counts it.
+    db.tables.images.find((i) => i.id === img(2))!.thumbnail_generated = true;
+    expect((await run({ spsImageIds: [sps(1), sps(2), sps(3)] })).body.share!.imageCount).toBe(2);
   });
 });
 
@@ -431,17 +683,65 @@ describe("resolveGuestShare: a failed read is an error, never 'no photos'", () =
     ["events", "select"],
     ["images", "select"],
     ["shares", "select"],
-    ["shares", "insert"],
   ])("throws when %s %s fails", async (table, op) => {
     db.failNext = { op, table, error: boom };
     await expect(run()).rejects.toMatchObject(boom);
     expect(db.tables.shares).toEqual([]);
   });
 
-  it("throws when the photo-set update fails", async () => {
+  it("throws when reading the links minted from the share fails", async () => {
     await run();
-    db.failNext = { op: "update", table: "shares", error: boom };
-    await expect(run({ spsImageIds: [sps(3)] })).rejects.toMatchObject(boom);
+    let shareReads = 0;
+    const realFrom = db.from.bind(db);
+    db.from = (table: string) => {
+      // Reads of `shares` in a repeat call: the main gallery, the guest's share, then its children.
+      if (table === "shares" && ++shareReads === 3) db.failNext = { op: "select", table: "shares", error: boom };
+      return realFrom(table);
+    };
+    await expect(run()).rejects.toMatchObject(boom);
+  });
+
+  // The row being written holds the password hash and the download PIN, and
+  // PostgREST's `details` for a rejected row IS the row.
+  const leaky = {
+    code: "23514",
+    message: 'new row for relation "shares" violates check constraint "shares_share_type_check"',
+    details: "Failing row contains (pbkdf2:310000:aabbcc:ddeeff, 4821, hunter2-gallery).",
+    hint: "pbkdf2:310000:aabbcc:ddeeff",
+  };
+  const expectClean = (err: unknown) => {
+    expect(err).toBeInstanceOf(BooksShareWriteError);
+    const e = err as BooksShareWriteError;
+    expect(e.code).toBe("23514");
+    expect(e.message).toContain("violates check constraint");
+    // Everything a logger or the error alarm could serialise from it.
+    const all = [e.message, String(e), JSON.stringify(e), JSON.stringify(Object.entries(e)), String(e.cause ?? "")].join("\n");
+    for (const secret of ["pbkdf2:310000", "4821", "hunter2-gallery", "Failing row"]) expect(all).not.toContain(secret);
+    expect(Object.keys(e).sort()).toEqual(["code", "name"].sort());
+  };
+
+  it("reports only code and message when the insert fails", async () => {
+    seed({ password: "hunter2-gallery", downloadPin: "4821", requirePinBulk: true });
+    db.failNext = { op: "insert", table: "shares", error: leaky };
+    expectClean(await run().catch((e) => e));
+    expect(db.tables.shares).toEqual([]);
+  });
+
+  it("reports only code and message when the update fails", async () => {
+    seed({ password: "hunter2-gallery", downloadPin: "4821", requirePinBulk: true });
+    await run();
+    db.failNext = { op: "update", table: "shares", error: leaky };
+    expectClean(await run({ spsImageIds: [sps(3)] }).catch((e) => e));
+  });
+
+  it("reports only code and message when narrowing a child fails", async () => {
+    await run();
+    db.tables.shares.push({
+      id: "c1", slug: "child-c1", event_id: EVT, share_type: "selection",
+      image_ids: [img(1), img(3)], is_active: true, parent_share_id: db.tables.shares[0].id,
+    });
+    db.failNext = { op: "update", table: "shares", error: leaky };
+    expectClean(await run().catch((e) => e));
   });
 
   it("throws on a failed read in the second chunk, not just the first", async () => {

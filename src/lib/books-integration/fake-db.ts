@@ -3,7 +3,7 @@
  * integration's tests only. It supports exactly the calls guest-share.ts makes
  * (select / insert / update with eq, in, order, limit, single, maybeSingle,
  * and `eq("settings->>key", …)`), plus the unique index on `shares.slug`
- * (23505). Not imported by any route.
+ * (23505) and an update that matches no row. Not imported by any route.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -22,6 +22,10 @@ export class FakeBooksDb {
   failNext: { op: string; table: string; error: DbError } | null = null;
   /** Runs once, just before the next insert lands (to stage a race). */
   beforeNextInsert: (() => void) | null = null;
+  /** Runs once, just before the next update is applied (an owner's switch-off mid-request). */
+  beforeNextUpdate: (() => void) | null = null;
+  /** Every update, in order: the patch and the ids of the rows it changed. */
+  updates: { table: string; patch: Row; ids: string[] }[] = [];
 
   from(table: string) {
     return new Builder(this, table);
@@ -104,10 +108,18 @@ class Builder implements PromiseLike<Result> {
       rows.push(...this.payload);
       return this.shape(this.payload.map((r) => ({ ...r })));
     }
+    if (this.op === "update") {
+      const hook = this.db.beforeNextUpdate;
+      this.db.beforeNextUpdate = null;
+      hook?.();
+    }
     let hit = rows.filter((r) => this.preds.every((p) => p(r)));
     if (this.op === "update") {
+      // Like PostgREST: an update that matches no row is not an error, and
+      // `.select()` after it returns the rows that were written (none).
       for (const r of hit) Object.assign(r, this.patch);
-      return { data: null, error: null };
+      this.db.updates.push({ table: this.table, patch: { ...this.patch }, ids: hit.map((r) => r.id) });
+      return { data: hit.map((r) => ({ ...r })), error: null };
     }
     if (this.sortBy) {
       const { col, asc } = this.sortBy;

@@ -1,7 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { FakeBooksDb } from "@/lib/books-integration/fake-db";
 
-const state = vi.hoisted(() => ({ db: null as unknown }));
+const state = vi.hoisted(() => ({ db: null as unknown, deferred: [] as (() => unknown)[] }));
+
+// after() needs a request scope vitest cannot provide. The work is HELD, not
+// run, so a test can tell "handed to after()" from "called and dropped".
+vi.mock("next/server", async () => {
+  const actual = await vi.importActual<typeof import("next/server")>("next/server");
+  return { ...actual, after: (fn: () => unknown) => void state.deferred.push(fn) };
+});
 
 vi.mock("@/lib/supabase/server", () => ({ createServiceClient: vi.fn(() => state.db) }));
 vi.mock("@/lib/monitoring/report", () => ({ reportSystemError: vi.fn(async () => {}) }));
@@ -13,6 +20,10 @@ import { reportSystemError } from "@/lib/monitoring/report";
 import { logActivity } from "@/lib/analytics/log";
 
 const KEY = "books-route-key-0123456789abcdef";
+const SLUG_SECRET = "books-slug-secret-fedcba9876543210";
+const runDeferred = async () => {
+  for (const fn of state.deferred.splice(0)) await fn();
+};
 const OWNER = "00000000-0000-4000-8000-00000000000a";
 const STRANGER = "00000000-0000-4000-8000-00000000000b";
 const EVT = "00000000-0000-4000-8000-0000000000e1";
@@ -42,6 +53,8 @@ let errorLog: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   process.env.BOOKS_INTEGRATION_KEY = KEY;
+  process.env.BOOKS_GUEST_SLUG_SECRET = SLUG_SECRET;
+  state.deferred.length = 0;
   delete process.env.NEXT_PUBLIC_APP_URL;
   db = new FakeBooksDb();
   state.db = db;
@@ -57,7 +70,9 @@ beforeEach(() => {
       created_at: "2026-11-21T00:00:00Z",
     }
   );
-  for (const n of [1, 2, 3]) db.tables.images.push({ id: img(n), event_id: EVT, sps_image_id: sps(n) });
+  for (const n of [1, 2, 3]) {
+    db.tables.images.push({ id: img(n), event_id: EVT, sps_image_id: sps(n), thumbnail_generated: true, is_cover_upload: false });
+  }
   vi.mocked(reportSystemError).mockClear();
   vi.mocked(logActivity).mockClear();
   info = vi.spyOn(console, "info").mockImplementation(() => {});
@@ -65,6 +80,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   delete process.env.BOOKS_INTEGRATION_KEY;
+  delete process.env.BOOKS_GUEST_SLUG_SECRET;
   if (savedUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
   else process.env.NEXT_PUBLIC_APP_URL = savedUrl;
   info.mockRestore();
@@ -80,6 +96,38 @@ describe("POST /api/integrations/books/guest-share: the gate", () => {
     expect(db.log).toEqual([]);
   });
 
+  it("is 503 not_configured without a slug secret of its own, before anything is read", async () => {
+    for (const v of [undefined, "", "too-short"]) {
+      if (v === undefined) delete process.env.BOOKS_GUEST_SLUG_SECRET;
+      else process.env.BOOKS_GUEST_SLUG_SECRET = v;
+      const res = await POST(req(body()));
+      expect(res.status, String(v)).toBe(503);
+      const json = await res.json();
+      expect(json.code).toBe("not_configured");
+      expect(json.error).toMatch(/BOOKS_GUEST_SLUG_SECRET/);
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(db.log).toEqual([]);
+    // The auth key still comes first: no key, no hint about the slug secret.
+    delete process.env.BOOKS_GUEST_SLUG_SECRET;
+    const anon = await POST(req(body(), null));
+    expect(anon.status).toBe(401);
+    expect(JSON.stringify(await anon.json())).not.toMatch(/SLUG/);
+  });
+
+  it("derives the link under the slug secret, not the auth key", async () => {
+    const first = await (await POST(req(body()))).json();
+    // Rotating the auth key leaves the guest's link where it was.
+    process.env.BOOKS_INTEGRATION_KEY = KEY + "-rotated";
+    const rotated = await (await POST(req(body(), KEY + "-rotated"))).json();
+    expect(rotated.share.url).toBe(first.share.url);
+    expect(db.tables.shares).toHaveLength(1);
+    // The slug secret is what the link hangs on.
+    process.env.BOOKS_GUEST_SLUG_SECRET = SLUG_SECRET + "-other";
+    const moved = await (await POST(req(body(), KEY + "-rotated"))).json();
+    expect(moved.share.url).not.toBe(first.share.url);
+  });
+
   it("is 401 for a missing or wrong key, before anything is read", async () => {
     expect((await POST(req(body(), null))).status).toBe(401);
     expect((await POST(req(body(), KEY + "x"))).status).toBe(401);
@@ -93,8 +141,18 @@ describe("POST /api/integrations/books/guest-share: the gate", () => {
       const res = await POST(req(b));
       expect(res.status, JSON.stringify(b)).toBe(400);
       expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      expect((await res.json()).code).toBe("invalid_body");
     }
     expect(db.log).toEqual([]);
+  });
+
+  it("is 400 too_many_photos above 200 ids, and takes exactly 200", async () => {
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => sps(1000 + i));
+    const over = await POST(req(body({ spsImageIds: ids(201) })));
+    expect(over.status).toBe(400);
+    expect(await over.json()).toMatchObject({ code: "too_many_photos", error: expect.stringMatching(/200/) });
+    expect(db.log).toEqual([]);
+    expect((await POST(req(body({ spsImageIds: ids(200) })))).status).toBe(200);
   });
 });
 
@@ -108,7 +166,7 @@ describe("POST /api/integrations/books/guest-share: answers", () => {
       status: "ok",
       event: { id: EVT, name: "Acme Summit", eventDate: "2026-11-20" },
       share: {
-        url: expect.stringMatching(/^https:\/\/app\.pixeltrunk\.com\/gallery\/[A-Za-z0-9_-]{16}$/),
+        url: expect.stringMatching(/^https:\/\/app\.pixeltrunk\.com\/gallery\/bk-[A-Za-z0-9_-]{16}$/),
         imageCount: 2,
         passwordProtected: true,
         expiresAt: null,
@@ -119,7 +177,7 @@ describe("POST /api/integrations/books/guest-share: answers", () => {
     const row = db.tables.shares[0];
     expect(row).toMatchObject({ event_id: EVT, share_type: "selection", image_ids: [img(1), img(2)] });
     const wire = JSON.stringify(json);
-    for (const secret of ["hunter2-gallery", row.password_hash, GUEST, KEY]) expect(wire).not.toContain(secret);
+    for (const secret of ["hunter2-gallery", row.password_hash, GUEST, KEY, SLUG_SECRET]) expect(wire).not.toContain(secret);
   });
 
   it("logs ids and counts only", async () => {
@@ -130,6 +188,11 @@ describe("POST /api/integrations/books/guest-share: answers", () => {
     expect(lines).toMatch(/status=ok/);
     expect(lines).toMatch(/matched=2 unmatched=0/);
     for (const secret of [slug, GUEST, "Amanda", "hunter2-gallery", KEY]) expect(lines).not.toContain(secret);
+    // Handed to after(), so the platform keeps the function alive for it:
+    // not called (and droppable) by the time the response exists.
+    expect(logActivity).not.toHaveBeenCalled();
+    expect(state.deferred).toHaveLength(1);
+    await runDeferred();
     expect(logActivity).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: OWNER,
@@ -146,7 +209,52 @@ describe("POST /api/integrations/books/guest-share: answers", () => {
     const second = await (await POST(req(body()))).json();
     expect(second.share.url).toBe(first.share.url);
     expect(db.tables.shares).toHaveLength(1);
+    await runDeferred();
     expect(logActivity).toHaveBeenCalledTimes(1);
+  });
+
+  it("is 409 link_disabled for a share the owner switched off, and mints nothing", async () => {
+    await POST(req(body()));
+    db.tables.shares[0].is_active = false;
+    state.deferred.length = 0;
+    const res = await POST(req(body({ spsImageIds: [sps(3)] })));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ status: "link_disabled" });
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(db.tables.shares).toHaveLength(1);
+    expect(db.tables.shares[0]).toMatchObject({ is_active: false, image_ids: [img(1), img(2)] });
+    expect(state.deferred).toHaveLength(0);
+    expect(reportSystemError).not.toHaveBeenCalled();
+  });
+
+  it("is 409 link_disabled for a share past its own expiry", async () => {
+    await POST(req(body()));
+    db.tables.shares[0].expires_at = "2020-01-01T00:00:00.000Z";
+    const res = await POST(req(body()));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ status: "link_disabled" });
+    expect(db.tables.shares).toHaveLength(1);
+  });
+
+  it("keeps the password hash and PIN out of the error report when a write fails", async () => {
+    db.failNext = {
+      op: "insert",
+      table: "shares",
+      error: {
+        code: "23514",
+        message: "new row violates check constraint",
+        details: "Failing row contains (pbkdf2:310000:aabbcc:ddeeff, 4821).",
+        hint: "hunter2-gallery",
+      } as { code: string; message: string },
+    };
+    const res = await POST(req(body()));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Books integration request failed." });
+    expect(reportSystemError).toHaveBeenCalledTimes(1);
+    const [, err, detail] = vi.mocked(reportSystemError).mock.calls[0];
+    expect((err as Error).message).toMatch(/insert failed: new row violates check constraint \(code 23514\)/);
+    const reported = [String(err), (err as Error).message, JSON.stringify(err), JSON.stringify(detail)].join("\n");
+    for (const secret of ["pbkdf2", "4821", "hunter2-gallery", "Failing row"]) expect(reported).not.toContain(secret);
   });
 
   it("updates the share when the photo set changed", async () => {
@@ -169,6 +277,7 @@ describe("POST /api/integrations/books/guest-share: answers", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ status: "no_photos_matched", share: null, unmatchedCount: 1 });
     expect(db.tables.shares).toEqual([]);
+    await runDeferred();
     expect(logActivity).not.toHaveBeenCalled();
   });
 
@@ -189,13 +298,24 @@ describe("POST /api/integrations/books/guest-share: answers", () => {
     expect((await POST(req(body()))).status).toBe(503);
   });
 
-  it("never puts localhost in a production answer", async () => {
-    process.env.NEXT_PUBLIC_APP_URL = "http://localhost:3002";
+  it("answers a production build from the production host only: any other address is a reported 503, never a link", async () => {
     vi.stubEnv("NODE_ENV", "production");
     try {
-      const json = await (await POST(req(body()))).json();
-      expect(json.share.url).toMatch(/^https:\/\/app\.pixeltrunk\.com\/gallery\//);
-      expect(JSON.stringify(json)).not.toMatch(/localhost/);
+      for (const bad of ["http://localhost:3002", "https://pixeltrunk-git-branch.vercel.app", "https://staging.pixeltrunk.com"]) {
+        process.env.NEXT_PUBLIC_APP_URL = bad;
+        const res = await POST(req(body()));
+        expect(res.status, bad).toBe(503);
+        const json = await res.json();
+        expect(json.share).toBeUndefined();
+        expect(JSON.stringify(json)).not.toMatch(/localhost|vercel\.app|staging/);
+      }
+      // Refused before any share is made.
+      expect(db.tables.shares).toEqual([]);
+      expect(reportSystemError).toHaveBeenCalledTimes(3);
+
+      process.env.NEXT_PUBLIC_APP_URL = "https://app.pixeltrunk.com";
+      const ok = await (await POST(req(body()))).json();
+      expect(ok.share.url).toMatch(/^https:\/\/app\.pixeltrunk\.com\/gallery\//);
     } finally {
       vi.unstubAllEnvs();
     }

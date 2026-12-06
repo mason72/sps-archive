@@ -3,6 +3,7 @@ import { isGalleryUnlocked } from "@/lib/gallery/password-cookie";
 import { getPresignedDownloadUrl, getThumbnailKey } from "@/lib/r2/client";
 import { DEFAULT_BRANDING } from "@/types/user-profile";
 import { resolveShareImageScope, shareScopeIdFilter } from "@/lib/gallery/share-scope";
+import { isBooksGuestShare } from "@/lib/books-integration/marker";
 import { fetchMosaicPool, poolLeads, type TileRow } from "@/lib/cover/pool";
 import { normalizeRecap } from "./normalize";
 import { countDistinctPhotos, idChunks, readPhotoCountRows, type PhotoCount } from "./photo-count";
@@ -142,12 +143,19 @@ export async function resolveRecap(
 
   const { data: share } = await supabase
     .from("shares")
-    .select("id, event_id, expires_at, share_type, image_ids, section_id, password_hash, custom_message")
+    .select("id, event_id, expires_at, share_type, image_ids, section_id, password_hash, custom_message, parent_share_id")
     .eq("slug", slug)
     .eq("is_active", true)
     .maybeSingle();
   if (!share) return { kind: "gone", status: 404 };
   if (share.expires_at && new Date(share.expires_at) < new Date()) return { kind: "gone", status: 410 };
+  // A link Books mailed to ONE guest (or one minted from it) is for that
+  // guest's photos. The recap is the whole event's delivery report, so for
+  // these links it does not exist. Before the password gate: a locked answer
+  // would already name the event and the studio.
+  if (await isBooksGuestShare(supabase, { slug, parent_share_id: share.parent_share_id })) {
+    return { kind: "gone", status: 404 };
+  }
 
   const scope = resolveShareImageScope(share);
   if (scope.kind === "none") return { kind: "gone", status: 404 };
