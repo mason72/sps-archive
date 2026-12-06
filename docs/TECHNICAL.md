@@ -850,6 +850,141 @@ sections" keeps `scout-gig` sections (`rebuildKeepReason`).
 
 ---
 
+## 9c. Books integration (built 2026-12-07, not yet deployed)
+
+TDP Books (the studio's proposal and inbox app, repo `~/Projects/TDP/tdp-books`)
+hears from guests who want the photos taken of them at an event. Books works
+out which SimplePhotoShare event the guest was at and which SPS photos are
+theirs, then asks Pixeltrunk for a link to exactly those photos and emails it.
+Code: `src/lib/books-integration/`, route
+`src/app/api/integrations/books/guest-share/`. No migration.
+
+**Auth.** Header `X-Books-Key`, compared in constant time with
+`BOOKS_INTEGRATION_KEY` (`requireBooksKey()`, the Scout gate's shape with its
+own header and key). Unset = 503; missing or wrong = 401. The proxy lists
+exactly `/api/integrations/books/` as public. Not rate-limited (neither are the
+Scout or site routes). Every answer is `Cache-Control: private, no-store`.
+
+**Two secrets, two jobs.** `BOOKS_INTEGRATION_KEY` is the door (Books holds the
+same value; rotate it whenever needed). `BOOKS_GUEST_SLUG_SECRET` is what guest
+slugs are derived under (Pixeltrunk only, at least 16 characters). When it is
+unset or too short the route answers 503 `{error, code: "not_configured"}`,
+after the key check. It must not be rotated: links already mailed keep
+working, but a guest who asks again would get a second link beside the first.
+
+**Owner.** The same rule as Scout: the `user_id` of the `tdp-website` gallery,
+looked up per request. An event of any other account is "not on Pixeltrunk".
+
+**`POST /api/integrations/books/guest-share`**
+
+Body: `{spsEventId: uuid, spsImageIds: uuid[] (0 to 200), guestKey, label?}`.
+`guestKey` is an opaque hash Books derives from the guest's email (16 to 128
+characters of `A-Z a-z 0-9 _ - + / = . :`, so never an address); `label` is at
+most 80 characters. Anything else is a 400 `{error, code}`: `code` is
+`too_many_photos` above 200 ids (the gallery readers put a selection's whole id
+list into one request URL), else `invalid_body`.
+
+200 answers:
+
+| `status` | Meaning | Other fields |
+| --- | --- | --- |
+| `event_not_on_pixeltrunk` | No event of the studio account has `settings.spsEventId` equal to `spsEventId`. | none |
+| `ok` | The guest's link. | `event`, `share`, `gallery`, `unmatchedCount` |
+| `no_photos_matched` | Event found, none of the SPS ids are in it. | `event`, `share: null`, `gallery`, `unmatchedCount` |
+| `sharing_expired` | Event found, but the event's own share expiry (`settings.sharing.expiresAt`) has passed. No link is made, and an existing one is not handed out again (it is left as it is, not rewritten). | `event`, `share: null`, `gallery: null`, `unmatchedCount` |
+
+The answers are decided in this order: `event_not_on_pixeltrunk`, then
+`link_disabled` (below), then `sharing_expired`, then `no_photos_matched`, then
+`ok`. So a guest whose link was switched off, and an event the owner has
+closed, never get `no_photos_matched` with its main-gallery link, even when
+none of the ids map.
+
+409 answer: `{status: "link_disabled"}` and nothing else. This guest's share
+exists and the owner switched it off, or it is past its own `expires_at`.
+Nothing is minted in its place and the row is not touched; the answer stays 409
+until a person switches the share back on (or clears its expiry) in Pixeltrunk.
+The same answer is given when the switch-off lands in the middle of a request.
+
+`event` is `{id, name, eventDate}`; `share` is `{url, imageCount,
+passwordProtected, expiresAt}`; `gallery` is `{url, passwordProtected,
+selfieSearch}` or null; `unmatchedCount` is how many of the SPS ids have no
+photo in this event. `imageCount` is the number of the share's photos the
+gallery shows today (thumbnail made, not a cover upload), so it can be lower
+than the number shared while photos are still processing. A failed database
+read is a 500 (reported to `system_errors`), never `no_photos_matched`.
+
+**How it works.**
+
+- SPS ids map to Pixeltrunk photos through `images.sps_image_id`, inside the one
+  event only, read 100 ids at a time. A photo still being processed is included
+  in the share; the gallery shows it once its thumbnail exists.
+- The share is an ordinary `selection` share with the event's posture:
+  password (hashed here), allow-download, allow-favorites and expiry from
+  `settings.sharing`. `custom_message` is left empty.
+- **No download PIN, ever** (Mason, 2026-12-07: "download all for custom
+  galleries like that should not require a pin, even if the whole gallery
+  does"). The mint writes `download_pin` null and both `require_pin_*` false
+  whatever the event's settings say, and every later request clears a PIN that
+  got onto the share. The event's download-PIN write-through
+  (`src/lib/shares/pin-write-through.ts`, called by
+  `PUT /api/events/[eventId]/download-pin`) skips Books guest shares by the slug
+  mark and skips links minted from them, so a PIN change on the event cannot
+  put one back. A link a guest mints from a Books share copies its parent's PIN
+  fields through `derivedSharePins`, so it has none either.
+- **Every later request for the same guest re-applies that posture**, not only
+  the photo set: the password (checked against the stored hash with
+  `verifyPassword`, re-hashed only when it changed, cleared when the event has
+  none), expiry, allow-download and allow-favorites, and the PIN fields are
+  cleared. Only what differs is written, and the write is conditional on the
+  share still being active.
+- **One share per (event, guest), with no column for it.** The slug is derived:
+  `bk-` plus the first 16 base64url characters of
+  `HMAC-SHA256(BOOKS_GUEST_SLUG_SECRET, "books-guest-share:v1|<eventId>|<guestKey>|0")`.
+  The same guest asking again computes the same slug, so the lookup is one read
+  and the unique index on `shares.slug` settles two requests at once. The guest
+  key is never stored. There is one slug per guest per event, for good.
+- **The `bk-` slug is how the app knows a Books share** (`marker.ts`:
+  `isBooksGuestSlug`, and `isBooksGuestShare`, which also follows
+  `parent_share_id` so a link a guest mints from a Books share counts). Chosen
+  over a column because the mint already owns the slug: it is unique, written
+  by the server, never rewritten by any route, and every other writer makes
+  `nanoid(10)`, so a share can neither lose the mark nor gain it. A failed
+  parent read throws; "could not tell" is never "not a Books share".
+- **Photos removed from a guest's set leave the links minted from it.** After
+  the share is brought up to date, every share whose `parent_share_id` is this
+  one is cut down to the photos the parent still holds; a child left with none
+  is switched off. Checked on every request, so a narrowing that failed half
+  way is finished by the next call.
+- `gallery` is the event's newest active, unexpired `full` share (the pick the
+  share and recap screens make). It is never created here. `selfieSearch` is
+  `selfieSearchAvailable()`: the owner's toggle and "this event has faces".
+- **Links come from the production host or not at all.** In a production build
+  `booksPublicBaseUrl` returns `https://app.pixeltrunk.com` when
+  `NEXT_PUBLIC_APP_URL` is unset or equal to it, and refuses (a reported 503)
+  for any other value: a preview host, http, localhost. Outside a production
+  build the configured address is used.
+- The log line holds ids and counts only (no slug, guest key or label). A new
+  share writes a `share_created` activity row with `metadata = {via: "books",
+  imageCount, label}`, through `after()` so the function is not frozen before
+  the write lands.
+- **A failed write to `shares` reports its code and message only**
+  (`BooksShareWriteError`). PostgREST's `details` for a rejected row is the row,
+  which holds the password hash and the download PIN, and the error alarm
+  stores and emails what it is given.
+
+**What the guest can reach with the link.** Their photos only: every guest
+route narrows a selection share to its `image_ids` (`share-scope.ts`), and a
+link they mint from it can only hold a subset. Shut for a Books share and for
+links minted from it: `/recap/<slug>` and its cards (the event-wide delivery
+report) answer "not found", and selfie search and its warm-up answer 403
+(`isBooksGuestShare`); the gallery payload says `selfieSearch: false` for them,
+so the button does not show. Semantic search stays, narrowed to the share. On every
+share of hand-picked photos, selfie search reports `matchedPerson` only when
+the match is inside the share. The response's `gallery` link is the whole
+event; Books decides whether to send it.
+
+---
+
 ## 10. Design System
 
 - **Fonts:** `font-brand` (Libre Baskerville — wordmark only), `font-editorial` (Playfair Display — headlines), `font-sans` (Inter — body).
@@ -894,6 +1029,11 @@ INNGEST_SIGNING_KEY=
 
 # Scout integration (section 9b). Unset = every /api/integrations/scout route answers 503.
 SCOUT_INTEGRATION_KEY=
+
+# Books integration (section 9c). Unset = every /api/integrations/books route answers 503.
+BOOKS_INTEGRATION_KEY=
+# The secret guest-share slugs are derived under (16+ characters). Unset = 503. Never rotate.
+BOOKS_GUEST_SLUG_SECRET=
 ```
 
 > Verify the exact Stripe/Resend variable names against `.env.example` and the code in `src/lib/stripe` and `src/lib/email` before relying on this list — the AI/Supabase/R2 vars are confirmed in code.

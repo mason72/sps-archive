@@ -4,7 +4,7 @@
  * production code imports this.
  *
  * Rows live in plain arrays per table. Filters (`eq`, `neq`, `in`, `is`,
- * `not(col, "is", null)`, `gte`) are applied for real, and a dotted column
+ * `not(col, "is", null)`, `like`, `not(col, "like", pattern)`, `gte`) are applied for real, and a dotted column
  * (`events.user_id`) reads the embedded object on the row, which is how an
  * `events!event_id!inner(user_id)` ownership join is modelled: put
  * `events: { user_id }` on the fixture row. Every query is logged in `calls`,
@@ -55,8 +55,20 @@ export function fakeSupabase(
     q.in = (c: string, vs: unknown[]) => add("in", [c, vs], (r) => vs.includes(read(r, c)));
     q.is = (c: string, v: unknown) => add("is", [c, v], (r) => (read(r, c) ?? null) === v);
     q.gte = (c: string, v: string) => add("gte", [c, v], (r) => String(read(r, c)) >= v);
+    // SQL LIKE: `%` is any run of characters, `_` exactly one.
+    const like = (pattern: string) =>
+      new RegExp(
+        "^" + pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, "[\\s\\S]*").replace(/_/g, "[\\s\\S]") + "$"
+      );
+    q.like = (c: string, v: string) => add("like", [c, v], (r) => like(v).test(String(read(r, c) ?? "")));
     q.not = (c: string, op: string, v: unknown) =>
-      add("not", [c, op, v], (r) => (op === "is" ? (read(r, c) ?? null) !== v : read(r, c) !== v));
+      add("not", [c, op, v], (r) =>
+        op === "is"
+          ? (read(r, c) ?? null) !== v
+          : op === "like"
+            ? !like(String(v)).test(String(read(r, c) ?? ""))
+            : read(r, c) !== v
+      );
     q.order = () => q;
     q.range = () => q;
     q.limit = (n: number) => {

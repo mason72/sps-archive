@@ -198,6 +198,21 @@ describe("GET /api/gallery/[slug] — share scope", () => {
     db.rpcs = [];
   });
 
+  it("offers selfie search on an owner's share, never on a Books guest share (its routes answer 403)", async () => {
+    const selfie = async (slug: string, share: Record<string, unknown>) => {
+      db.share = share;
+      const res = await GET(new NextRequest(`https://app.test/api/gallery/${slug}`), {
+        params: Promise.resolve({ slug }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()).settings.selfieSearch;
+    };
+    const picked = { ...baseShare, share_type: "selection", image_ids: ["img-1"] };
+    // Control: same event, same photos, an owner's link.
+    expect(await selfie("abc123", { ...picked })).toBe(true);
+    expect(await selfie("bk-0123456789abcdef", { ...picked, slug: "bk-0123456789abcdef" })).toBe(false);
+  });
+
   it("serves the event's images for a full share", async () => {
     db.share = { ...baseShare };
     const res = await call();

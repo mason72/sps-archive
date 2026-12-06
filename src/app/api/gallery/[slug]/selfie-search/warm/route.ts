@@ -9,6 +9,7 @@ import {
   detectorRecentlyUsed,
   selfieSearchAvailable,
 } from "@/lib/faces/selfie-availability";
+import { isBooksGuestShare } from "@/lib/books-integration/marker";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -47,7 +48,7 @@ export async function POST(
 
     const { data: share } = await supabase
       .from("shares")
-      .select("id, event_id, is_active, expires_at, password_hash, share_type, image_ids")
+      .select("id, event_id, is_active, expires_at, password_hash, share_type, image_ids, parent_share_id")
       .eq("slug", slug)
       .eq("is_active", true)
       .maybeSingle();
@@ -63,6 +64,12 @@ export async function POST(
     }
     if (resolveShareImageScope(share).kind === "none") {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+
+    // A link Books mailed to one guest holds that guest's photos and nothing
+    // to find. The search is shut for it, so its warm-up (the owner's money) is too.
+    if (await isBooksGuestShare(supabase, { slug, parent_share_id: share.parent_share_id })) {
+      return NextResponse.json({ error: "Selfie search is not available" }, { status: 403 });
     }
 
     const { data: event } = await supabase

@@ -26,7 +26,8 @@ const PERSISTENT_MAX_AGE = 60 * 60 * 24 * 400;
  *   /auth/callback, /gallery/*, /api/gallery/*, /recap/*, /api/recap/*, /api/inngest,
  *   /api/stripe/webhook, /api/site/*,
  *   /api/waitlist, /api/guest-list/* (token-authenticated), /dev/*,
- *   /api/integrations/scout/* (X-Scout-Key-authenticated)
+ *   /api/integrations/scout/* (X-Scout-Key-authenticated),
+ *   /api/integrations/books/* (X-Books-Key-authenticated)
  *   — note /api/sps/* is NOT public; see the isPublic block below.
  *
  * Protected app routes (redirect to /login if unauthenticated):
@@ -183,6 +184,12 @@ export async function proxy(request: NextRequest) {
     // on a missing or wrong one. Exactly this prefix, with its trailing slash,
     // never "/api/integrations" as a whole.
     pathname.startsWith("/api/integrations/scout/") ||
+    // TDP Books calls this prefix server-to-server with no session. Every
+    // handler checks X-Books-Key against BOOKS_INTEGRATION_KEY first
+    // (src/lib/books-integration/auth.ts): 503 when the server has no key, 401
+    // on a missing or wrong one. Its own prefix and its own key, so a Scout
+    // key opens nothing here.
+    pathname.startsWith("/api/integrations/books/") ||
     // Design playgrounds and rendering probes. PUBLIC ONLY OFF PRODUCTION.
     //
     // This was an unconditional allowlist, so app.pixeltrunk.com/dev/* answered

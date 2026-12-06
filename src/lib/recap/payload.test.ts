@@ -60,3 +60,57 @@ describe("resolveRecap: the password gate", () => {
     expect(r.kind).toBe("ok");
   });
 });
+
+/**
+ * The recap is the whole event's delivery report. A link TDP Books mailed to
+ * one guest (slug `bk-…`, books-integration/marker.ts), and any link minted
+ * from it, must not open it.
+ */
+describe("resolveRecap: a Books guest share has no recap", () => {
+  const BOOKS_SLUG = "bk-0123456789abcdef";
+  const sel = (over: Record<string, unknown>) => ({
+    ...share,
+    share_type: "selection",
+    image_ids: ["img-1"],
+    password_hash: null,
+    parent_share_id: null,
+    ...over,
+  });
+
+  beforeEach(() => {
+    vi.stubEnv("GALLERY_SESSION_SECRET", "recap-test-secret");
+    h.db = fakeSupabase({
+      shares: [
+        sel({ id: "books", slug: BOOKS_SLUG }),
+        sel({ id: "books-locked", slug: "bk-fedcba9876543210", password_hash: "hash-v1" }),
+        sel({ id: "books-child", slug: "childchild", parent_share_id: "books" }),
+        sel({ id: "owner-sel", slug: "ownerselec" }),
+        sel({ id: "owner-child", slug: "ownerchild", parent_share_id: "owner-sel" }),
+      ],
+      events: [{ id: "ev-1", name: "Gala", event_date: null, user_id: null, settings: {}, recap: null, recap_fetched_at: null }],
+      images: [],
+    });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is gone for the Books share, without reading the event", async () => {
+    expect(await resolveRecap(BOOKS_SLUG, undefined, "https://app.test", 4, false)).toEqual({ kind: "gone", status: 404 });
+    expect(h.db!.calls.some((c) => c.table === "events")).toBe(false);
+  });
+
+  it("is gone, not locked, for a password-protected Books share (a locked answer names the event)", async () => {
+    expect(await resolveRecap("bk-fedcba9876543210", undefined, "https://app.test", 4, false)).toEqual({
+      kind: "gone",
+      status: 404,
+    });
+  });
+
+  it("is gone for a link a guest minted from the Books share", async () => {
+    expect(await resolveRecap("childchild", undefined, "https://app.test", 4, false)).toEqual({ kind: "gone", status: 404 });
+  });
+
+  it("still opens for an owner's selection share and a link minted from one", async () => {
+    expect((await resolveRecap("ownerselec", undefined, "https://app.test", 4, false)).kind).toBe("ok");
+    expect((await resolveRecap("ownerchild", undefined, "https://app.test", 4, false)).kind).toBe("ok");
+  });
+});

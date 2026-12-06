@@ -6,6 +6,7 @@ import { reportSystemError } from "@/lib/monitoring/report";
 import { resolveShareImageScope, shareScopeIdFilter } from "@/lib/gallery/share-scope";
 import { selfieSearchAvailable } from "@/lib/faces/selfie-availability";
 import { matchSelfie } from "@/lib/faces/selfie-match";
+import { isBooksGuestShare } from "@/lib/books-integration/marker";
 
 export const runtime = "nodejs";
 
@@ -36,7 +37,7 @@ export async function POST(
 
     const { data: share } = await supabase
       .from("shares")
-      .select("id, event_id, is_active, expires_at, password_hash, share_type, image_ids")
+      .select("id, event_id, is_active, expires_at, password_hash, share_type, image_ids, parent_share_id")
       .eq("slug", slug)
       .eq("is_active", true)
       .maybeSingle();
@@ -56,6 +57,12 @@ export async function POST(
     const scope = resolveShareImageScope(share);
     if (scope.kind === "none") {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+
+    // A link Books mailed to one guest holds that guest's photos and nothing
+    // to find. Selfie search runs over the whole event, so it is shut here.
+    if (await isBooksGuestShare(supabase, { slug, parent_share_id: share.parent_share_id })) {
+      return NextResponse.json({ error: "Selfie search is not available" }, { status: 403 });
     }
 
     if (!(await checkAuthRateLimit(supabase, "search", slug, clientIp(request)))) {
@@ -106,7 +113,13 @@ export async function POST(
     const allowed = shareScopeIdFilter(scope);
     const results = match.imageIds.filter((id) => !allowed || allowed.has(id));
 
-    return NextResponse.json({ results, matchedPerson: match.matchedPerson });
+    // On a share of hand-picked photos, "we recognised a person" with no
+    // photos to show would say that someone was at the event and is not in
+    // this set. Report a match only when it is inside what the share holds.
+    const matchedPerson =
+      scope.kind === "images" ? match.matchedPerson && results.length > 0 : match.matchedPerson;
+
+    return NextResponse.json({ results, matchedPerson });
   } catch (error) {
     await reportSystemError("gallery.selfie-search", error, { slug });
     return NextResponse.json({ error: "Search failed" }, { status: 500 });
