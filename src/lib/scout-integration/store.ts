@@ -67,7 +67,7 @@ import {
   type CrewRosterEntry,
   type CrewSuggestion,
 } from "./crew-match";
-import { addTaggedFace } from "@/lib/crew-faces/store";
+import { addTaggedFace, FACE_NOT_IN_ARCHIVE } from "@/lib/crew-faces/store";
 import {
   claimOutcome,
   ingestDecision,
@@ -911,7 +911,12 @@ export async function confirmCrewFace(
   if (hits.length === 0) throw new ScoutIntegrationError("No crew member in Pixeltrunk has that email.", 404);
   if (hits.length > 1) throw new ScoutIntegrationError("More than one crew member has that email.", 409);
   const made = await tag(db, { userId: ownerId, crewId: hits[0].id, faceId, source: "confirmed-suggestion" });
-  if (!made.ok) throw new ScoutIntegrationError(made.error, 422);
+  if (!made.ok) {
+    // addTaggedFace reports a refusal and a database failure the same way. Only the refusal is final
+    // (422: Scout stops retrying); anything else is 503, so a bad minute is retried, never lost.
+    const refusal = made.error === FACE_NOT_IN_ARCHIVE;
+    throw new ScoutIntegrationError(made.error, refusal ? 422 : 503);
+  }
   return { crew_face_id: made.id, display_name: hits[0].display_name };
 }
 

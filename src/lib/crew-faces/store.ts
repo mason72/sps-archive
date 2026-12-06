@@ -228,6 +228,9 @@ export async function ownsCrew(db: Db, userId: string, crewId: string): Promise<
  * frames are exactly the photos most likely to be deleted later, and deleting
  * one must not un-teach the recognition.
  */
+/** addTaggedFace's one refusal (as opposed to a database failure, which is worth retrying). */
+export const FACE_NOT_IN_ARCHIVE = "That face is not in your archive.";
+
 export async function addTaggedFace(
   db: Db,
   {
@@ -255,7 +258,7 @@ export async function addTaggedFace(
     .eq("images.events.user_id", userId)
     .maybeSingle();
   if (fErr) return { ok: false, error: fErr.message };
-  if (!face) return { ok: false, error: "That face is not in your archive." };
+  if (!face) return { ok: false, error: FACE_NOT_IN_ARCHIVE };
 
   // Re-tagging the same face is a no-op, not a duplicate — confirming a
   // suggestion twice (easy: the panel refetches) must not stack references.

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { FakeDb } from "./fake-db";
 import { confirmCrewFace, ScoutIntegrationError, type ScoutDb } from "./store";
+import { FACE_NOT_IN_ARCHIVE } from "@/lib/crew-faces/store";
 
 const OWNER = "00000000-0000-4000-8000-0000000000a1";
 const PID = "00000000-0000-4000-8000-0000000000b1";
@@ -73,11 +74,16 @@ describe("confirmCrewFace", () => {
     expect(tag).not.toHaveBeenCalled();
   });
 
-  it("passes the identity store's refusal through as 422", async () => {
-    tag.mockResolvedValue({ ok: false, error: "That face is not in your archive." });
+  it("passes the identity store's refusal through as 422 (final)", async () => {
+    tag.mockResolvedValue({ ok: false, error: FACE_NOT_IN_ARCHIVE });
     await expect(confirm(FACE, "erin_k@twodudesphoto.com")).rejects.toMatchObject({
       status: 422,
-      message: "That face is not in your archive.",
+      message: FACE_NOT_IN_ARCHIVE,
     });
+  });
+
+  it("reports a database failure as 503, so Scout retries instead of giving up", async () => {
+    tag.mockResolvedValue({ ok: false, error: "canceling statement due to statement timeout" });
+    await expect(confirm(FACE, "erin_k@twodudesphoto.com")).rejects.toMatchObject({ status: 503 });
   });
 });
