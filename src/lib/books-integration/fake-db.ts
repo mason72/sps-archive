@@ -1,9 +1,11 @@
 /**
  * A small in-memory stand-in for the PostgREST client, for the Books
- * integration's tests only. It supports exactly the calls guest-share.ts makes
- * (select / insert / update with eq, in, order, limit, single, maybeSingle,
- * and `eq("settings->>key", …)`), plus the unique index on `shares.slug`
- * (23505) and an update that matches no row. Not imported by any route.
+ * integration's tests only. It supports exactly the calls guest-share.ts and
+ * event-search.ts make (select / insert / update with eq, in, order, limit,
+ * range, single, maybeSingle, and `eq("settings->>key", …)`), plus the unique
+ * index on `shares.slug` (23505) and an update that matches no row. Like
+ * PostgREST, a select answers at most `maxRows` rows (1,000) with no error,
+ * whatever limit or range it was given. Not imported by any route.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -26,6 +28,8 @@ export class FakeBooksDb {
   beforeNextUpdate: (() => void) | null = null;
   /** Every update, in order: the patch and the ids of the rows it changed. */
   updates: { table: string; patch: Row; ids: string[] }[] = [];
+  /** PostgREST's silent cap on every select. */
+  maxRows = 1000;
 
   from(table: string) {
     return new Builder(this, table);
@@ -42,7 +46,8 @@ class Builder implements PromiseLike<Result> {
   private payload: Row[] = [];
   private patch: Row = {};
   private lim: number | null = null;
-  private sortBy: { col: string; asc: boolean } | null = null;
+  private sortBy: { col: string; asc: boolean }[] = [];
+  private window: { from: number; to: number } | null = null;
   private mode: "many" | "single" | "maybe" = "many";
 
   constructor(private db: FakeBooksDb, private table: string) {}
@@ -70,7 +75,11 @@ class Builder implements PromiseLike<Result> {
     return this;
   }
   order(col: string, opts?: { ascending?: boolean }) {
-    this.sortBy = { col, asc: opts?.ascending !== false };
+    this.sortBy.push({ col, asc: opts?.ascending !== false });
+    return this;
+  }
+  range(from: number, to: number) {
+    this.window = { from, to };
     return this;
   }
   limit(n: number) {
@@ -121,11 +130,20 @@ class Builder implements PromiseLike<Result> {
       this.db.updates.push({ table: this.table, patch: { ...this.patch }, ids: hit.map((r) => r.id) });
       return { data: hit.map((r) => ({ ...r })), error: null };
     }
-    if (this.sortBy) {
-      const { col, asc } = this.sortBy;
-      hit = [...hit].sort((a, b) => (a[col] < b[col] ? -1 : a[col] > b[col] ? 1 : 0) * (asc ? 1 : -1));
+    if (this.sortBy.length > 0) {
+      // The first order() is the primary key, later ones break its ties.
+      const keys = this.sortBy;
+      hit = [...hit].sort((a, b) => {
+        for (const { col, asc } of keys) {
+          const c = a[col] < b[col] ? -1 : a[col] > b[col] ? 1 : 0;
+          if (c !== 0) return asc ? c : -c;
+        }
+        return 0;
+      });
     }
+    if (this.window) hit = hit.slice(this.window.from, this.window.to + 1);
     if (this.lim != null) hit = hit.slice(0, this.lim);
+    hit = hit.slice(0, this.db.maxRows);
     return this.shape(hit.map((r) => ({ ...r })));
   }
 

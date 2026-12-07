@@ -290,7 +290,7 @@ export async function loadStudioOwnerId(db: BooksDb): Promise<string> {
   return data.user_id;
 }
 
-const isPast = (iso: string | null | undefined, now: Date) =>
+export const isPast = (iso: string | null | undefined, now: Date) =>
   !!iso && new Date(iso).getTime() < now.getTime();
 
 const toIso = (v: string | null | undefined): string | null => {
@@ -559,11 +559,11 @@ async function narrowChildShares(db: BooksDb, parentId: string, allowedIds: stri
  * `full` share (the pick the share and recap screens make), skipping expired
  * ones. Null when there is none; this never creates a share.
  */
-async function findOpenGallery(
+export async function findOpenGallery(
   db: BooksDb,
   eventId: string,
   sharing: SharingSettings,
-  opts: GuestShareOptions,
+  opts: Pick<GuestShareOptions, "baseUrl" | "selfieSearch">,
   now: Date
 ): Promise<GuestShareResponse["gallery"]> {
   const { data, error } = await db
