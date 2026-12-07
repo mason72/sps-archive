@@ -2553,6 +2553,24 @@ export type Database = {
           similarity: number
         }[]
       }
+      search_images_by_filename: {
+        Args: {
+          match_count?: number
+          query: string
+          target_event_id?: string
+          target_user_id: string
+        }
+        Returns: {
+          aesthetic_score: number
+          event_id: string
+          id: string
+          original_filename: string
+          parsed_name: string
+          r2_key: string
+          stack_id: string
+          stack_rank: number
+        }[]
+      }
       search_images_by_embedding: {
         Args: {
           match_count?: number
