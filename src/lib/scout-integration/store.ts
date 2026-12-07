@@ -51,7 +51,9 @@ import { generateThumbnailsFromBuffer } from "@/lib/thumbnails/generate";
 import { extractExif } from "@/lib/upload/parse-filename";
 import { reportSystemError } from "@/lib/monitoring/report";
 import { inngest } from "@/lib/inngest/client";
-import { WEBSITE_EVENT_SLUG, getWebsiteSection } from "@/lib/site/gallery";
+import { WEBSITE_EVENT_SLUG, ensureWebsiteSections, getOrCreateWebsiteGallery, getWebsiteSection } from "@/lib/site/gallery";
+import { scheduleSiteRevalidate } from "@/lib/site/revalidate";
+import { JOB_BTS_SCENE } from "@/lib/site/job-bts";
 import { syncSitePublication } from "@/lib/site/membership";
 import {
   POSTCARD_VIDEO_MAX_BYTES,
@@ -1053,6 +1055,137 @@ export async function unpublishPostcard(db: ScoutDb, postcardId: string) {
   return { published_target: null, changed: true };
 }
 
+// ── public on a job page (the website's bts/jobs scene) ────────────────────
+
+/** The `bts/jobs` website section, scaffolded if this is the first use. */
+async function jobBtsSection(db: ScoutDb, ownerId: string) {
+  try {
+    return await websiteSectionFor(db, ownerId, JOB_BTS_SCENE);
+  } catch {
+    // A newly registered scene has no section until the gallery is opened in
+    // the editor. Scaffold once and look again; a second failure is real.
+    const { id: eventId } = await getOrCreateWebsiteGallery(db, ownerId);
+    await ensureWebsiteSections(db, eventId);
+    return websiteSectionFor(db, ownerId, JOB_BTS_SCENE);
+  }
+}
+
+async function stampSitePublic(db: ScoutDb, postcardId: string, at: string | null) {
+  const { error } = await db.from("scout_postcard_links").update({ site_public_at: at }).eq("postcard_id", postcardId);
+  if (error) throw error;
+}
+
+/**
+ * Scout says an admin marked this postcard Public (or took that back).
+ *
+ * A postcard shows on a job page when BOTH hold (src/lib/site/job-bts.ts):
+ * `scout_postcard_links.site_public_at` is set, and the photo is a member of
+ * the website gallery's `bts/jobs` section. Only this function writes the
+ * stamp, so a photo someone adds to that section by hand never reaches a job
+ * page, and a photo someone removes by hand comes off it.
+ *
+ * ORDER IS THE DESIGN:
+ *  - SHOW: membership, then the public copy, then the stamp. The stamp is
+ *    last, so the feed never lists a frame whose file is not public yet.
+ *  - HIDE: the stamp is cleared FIRST, before the lock check and before any
+ *    R2 work. From that write on the frame is off every job page, whatever
+ *    happens next. A locked section then answers 423 (the membership and the
+ *    public copy stay until it is unlocked; Scout keeps asking), and a failed
+ *    R2 delete answers 502.
+ *
+ * `gigId`, when Scout sends it, replaces the stored gig: a postcard moved to
+ * another gig in Scout must show on that gig's job, not the one it was
+ * forwarded under. Idempotent both ways; independent of `published_target`.
+ */
+export async function setPostcardSitePublic(
+  db: ScoutDb,
+  postcardId: string,
+  isPublic: boolean,
+  gigId: string | null = null
+) {
+  const link = await requireLink(db, postcardId);
+
+  if (!isPublic) {
+    await stampSitePublic(db, postcardId, null);
+    // The feed dropped the frame with that write, but the website caches the
+    // feed. Ping it now: a locked section below skips the sync that would
+    // otherwise ping, and the cached page would keep the frame.
+    scheduleSiteRevalidate();
+    const ownerId = await loadOwnerUserId(db);
+    const section = await jobBtsSection(db, ownerId);
+    const { data: member, error: memErr } = await db
+      .from("section_images")
+      .select("image_id")
+      .eq("section_id", section.id)
+      .eq("image_id", link.image_id)
+      .limit(1);
+    if (memErr) throw memErr;
+    const isMember = (member ?? []).length > 0;
+    if (isMember) {
+      if (section.locked) {
+        throw new ScoutIntegrationError(
+          `Off the job page. "${section.name}" is locked in Pixeltrunk, so the public copy stays until it is unlocked.`,
+          423
+        );
+      }
+      const { error } = await db
+        .from("section_images")
+        .delete()
+        .eq("section_id", section.id)
+        .eq("image_id", link.image_id);
+      if (error) throw error;
+    }
+    // Always sync: a retry after a failed delete of the public copy must
+    // still take it down (it stays up only if another website section still
+    // holds the photo, which the sync works out by itself).
+    await syncOrThrow(db, link.image_id, "unpublish");
+    return { public: false, changed: isMember, image_id: link.image_id };
+  }
+
+  const image = await loadImageState(db, link.image_id);
+  if (image.processing_status !== "complete" || !image.thumbnail_generated) {
+    throw new ScoutIntegrationError("The photo is still being archived; it can go public once it is ready.", 409);
+  }
+  if (gigId && gigId !== link.gig_id) {
+    const { error } = await db.from("scout_postcard_links").update({ gig_id: gigId }).eq("postcard_id", postcardId);
+    if (error) throw error;
+  }
+  const ownerId = await loadOwnerUserId(db);
+  const section = await jobBtsSection(db, ownerId);
+  const { data: member, error: memErr } = await db
+    .from("section_images")
+    .select("image_id")
+    .eq("section_id", section.id)
+    .eq("image_id", link.image_id)
+    .limit(1);
+  if (memErr) throw memErr;
+  const isMember = (member ?? []).length > 0;
+  if (!isMember) {
+    if (section.locked) {
+      throw new ScoutIntegrationError(`"${section.name}" is locked in Pixeltrunk; unlock it to add photos.`, 423);
+    }
+    const { data: tail, error: tailErr } = await db
+      .from("section_images")
+      .select("sort_order")
+      .eq("section_id", section.id)
+      .order("sort_order", { ascending: false })
+      .limit(1);
+    if (tailErr) throw tailErr;
+    const { error: upErr } = await db
+      .from("section_images")
+      .upsert(
+        { section_id: section.id, image_id: link.image_id, sort_order: (tail?.[0]?.sort_order ?? -1) + 1 },
+        { onConflict: "section_id,image_id", ignoreDuplicates: true }
+      );
+    if (upErr) throw upErr;
+  }
+  // Always sync, member or not: a retry after a failed copy finds the
+  // membership already there and must still land the public copy.
+  await syncOrThrow(db, link.image_id, "publish");
+  await stampSitePublic(db, postcardId, new Date().toISOString());
+  return { public: true, changed: !isMember, image_id: link.image_id };
+}
+
 // ── DELETE /postcards/:id ──────────────────────────────────────────────────
 
 /**
@@ -1065,6 +1198,13 @@ export async function unpublishPostcard(db: ScoutDb, postcardId: string) {
 export async function deletePostcard(db: ScoutDb, postcardId: string) {
   const link = await requireLink(db, postcardId);
   const imageId = link.image_id;
+
+  // Off every job page FIRST, before the lock check below can refuse. A
+  // deleted postcard has no row in Scout's website work list, so no "hide"
+  // will ever follow: without this, a locked section would leave the frame
+  // on a public job page for as long as it stayed locked.
+  await stampSitePublic(db, postcardId, null);
+  scheduleSiteRevalidate();
 
   const { data: memberships, error: memErr } = await db
     .from("section_images")

@@ -213,6 +213,11 @@ export const SITE_SCENES: SceneDef[] = [
     description: "Portrait builder finishing thumbs — 1 Posing, 2 H&MU, 3 AI Retouch, 4 Lighting boost, 5 Posing table, 6 Close-up" },
   { key: "portrait/backdrops", label: "Portrait — Backdrop Colors", kind: "pool", path: "/portrait",
     description: "Per-color backdrop samples for the builder's live preview. Name each image by its Savage paper number (e.g. \"60.jpg\" = Focus Gray); the preview joins on it. Real where shot, AI color-shift for gaps." },
+  // ── Crew postcards on job pages ─────────────────────────────────────────
+  // LAST on purpose: a scene's index is its section's sort_order, so a new
+  // scene added mid-registry would share an existing section's position.
+  { key: "bts/jobs", label: "BTS — Job pages (from Scout)", kind: "pool", path: "/work",
+    description: "Crew postcards an admin marked Public in Scout; each shows on the job page of the gig it came from (link gigs in the job form). Drag order is the page order. Removing one here takes it off the site; adding one here by hand does nothing" },
 ];
 
 /**
