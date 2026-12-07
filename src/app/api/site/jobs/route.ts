@@ -9,6 +9,9 @@ import {
   isJobComplete,
   serializeJob,
 } from "@/lib/site/jobs";
+import { JOB_BTS_SCENE, btsByJob } from "@/lib/site/job-bts";
+import { WEBSITE_EVENT_SLUG } from "@/lib/site/gallery";
+import { reportSystemError } from "@/lib/monitoring/report";
 import {
   SITE_ASSET_COLUMNS,
   serializeSiteAsset,
@@ -39,6 +42,89 @@ import {
  * response must stay `private` for the same reason as the scene API (shared
  * caches don't key on X-SPS-Key).
  */
+type Db = ReturnType<typeof createServiceClient>;
+type BtsItem = ReturnType<typeof serializeSiteAsset>;
+
+/** The BTS block is optional: it may not hold the whole feed past this. */
+const JOB_BTS_BUDGET_MS = 8_000;
+
+/**
+ * The public postcards for each job, keyed by job section id.
+ *
+ * A frame is listed only when all three hold: the job links its gig, Scout
+ * stamped it public (`scout_postcard_links.site_public_at`), and it is a
+ * published member of the website gallery's `bts/jobs` section. Reads start
+ * from the gigs the jobs link, so the cost follows what is shown, not every
+ * postcard ever made public. Each read is paged or chunked on a unique key
+ * and throws on error: a short read must never look like "fewer frames".
+ */
+async function loadJobBts(supabase: Db, jobs: { id: string; gigs: string[] }[]): Promise<Map<string, BtsItem[]>> {
+  const none = new Map<string, BtsItem[]>();
+  const gigs = [...new Set(jobs.flatMap((j) => j.gigs))];
+  if (gigs.length === 0) return none;
+
+  // 1. Postcards Scout marked public, for the linked gigs.
+  const gigByImage = new Map<string, string>();
+  const PAGE = 1000;
+  for (let i = 0; i < gigs.length; i += 50) {
+    for (let page = 0; ; page++) {
+      const { data, error } = await supabase
+        .from("scout_postcard_links")
+        .select("postcard_id, image_id, gig_id")
+        .in("gig_id", gigs.slice(i, i + 50))
+        .not("site_public_at", "is", null)
+        .order("postcard_id", { ascending: true })
+        .range(page * PAGE, page * PAGE + PAGE - 1);
+      if (error) throw error;
+      const got = data ?? [];
+      for (const l of got) gigByImage.set(l.image_id as string, l.gig_id as string);
+      if (got.length < PAGE) break;
+    }
+  }
+  if (gigByImage.size === 0) return none;
+
+  // 2. The bts/jobs section of the website gallery.
+  const { data: site, error: siteErr } = await supabase
+    .from("events")
+    .select("id")
+    .eq("slug", WEBSITE_EVENT_SLUG)
+    .maybeSingle();
+  if (siteErr) throw siteErr;
+  if (!site) return none;
+  const { data: sec, error: secErr } = await supabase
+    .from("sections")
+    .select("id")
+    .eq("event_id", site.id)
+    .eq("site_scene_key", JOB_BTS_SCENE)
+    .maybeSingle();
+  if (secErr) throw secErr;
+  if (!sec) return none;
+
+  // 3. Of those postcards, the ones that are published members of it.
+  type Row = { image_id: string; sort_order: number; images: SiteAssetRow };
+  const members: Row[] = [];
+  const ids = [...gigByImage.keys()];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await supabase
+      .from("section_images")
+      .select(`image_id, sort_order, images!inner(${SITE_ASSET_COLUMNS})`)
+      .eq("section_id", sec.id)
+      .in("image_id", ids.slice(i, i + 100))
+      .eq("images.thumbnail_generated", true)
+      .not("images.site_published_at", "is", null);
+    if (error) throw error;
+    members.push(...((data ?? []) as unknown as Row[]));
+  }
+  if (members.length === 0) return none;
+  members.sort((a, b) => a.sort_order - b.sort_order || a.image_id.localeCompare(b.image_id));
+
+  return btsByJob(
+    jobs,
+    members.map((m) => ({ imageId: m.image_id, item: serializeSiteAsset(m.images) })),
+    gigByImage
+  );
+}
+
 export async function GET(request: NextRequest) {
   try {
     if (!verifySharedSecret(request)) {
@@ -143,6 +229,34 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    // Behind the scenes: the public Scout postcards of the gigs each job
+    // links. Optional by design: a failure here is reported and the jobs go
+    // out without the block, because a case study with no BTS is still true
+    // and a 500 would take every job page down with it.
+    let btsBySection = new Map<string, BtsItem[]>();
+    const jobsWithGigs = jobSections.filter((s) => s.meta.btsGigs.length > 0);
+    if (jobsWithGigs.length > 0) {
+      try {
+        // Bounded: a hung read must fail into the catch below, not stall the feed.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          btsBySection = await Promise.race([
+            loadJobBts(
+              supabase,
+              jobsWithGigs.map((s) => ({ id: s.id, gigs: s.meta.btsGigs }))
+            ),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error(`job BTS read took over ${JOB_BTS_BUDGET_MS} ms`)), JOB_BTS_BUDGET_MS);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (err) {
+        await reportSystemError("site.jobs.bts", err, { jobs: jobsWithGigs.length });
+      }
+    }
+
     const jobs = jobSections
       .map((section) => {
         // Shared site-asset shape — image contract unchanged, videos add
@@ -158,7 +272,11 @@ export async function GET(request: NextRequest) {
           name: null,
           ...(section.meta.anonymize ? { event: null } : {}),
         }));
-        return { ...serializeJob(section.slug, section.meta), images };
+        // Crew frames carry no filename, gallery name or gallery city: the
+        // gallery is the private Scout Road archive, never something a
+        // visitor reads.
+        const bts = (btsBySection.get(section.id) ?? []).map((img) => ({ ...img, name: null, event: null, city: null }));
+        return { ...serializeJob(section.slug, section.meta), images, ...(bts.length > 0 ? { bts } : {}) };
       })
       // A job with no published images yet has nothing to show — omit it.
       .filter((job) => job.images.length > 0);

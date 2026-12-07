@@ -24,6 +24,8 @@
  * until then it's an editor-visible draft ("Not live — missing: …").
  */
 
+import { btsGigsError, parseBtsGigs } from "./job-bts";
+
 export const WORK_EVENT_SLUG = "tdp-work";
 export const WORK_EVENT_NAME = "TDP Work";
 
@@ -164,6 +166,9 @@ export interface JobMeta {
   story: JobStoryMeta | null;
   /** The client galleries this job delivered; proof is counted from them. */
   sources: JobSource[];
+  /** Scout gig ids whose PUBLIC postcards show as this job's Behind the
+      scenes (job-bts.ts). Never serialized: the API sends the frames. */
+  btsGigs: string[];
   /** Counted by the server from `sources` on every save. Never typed, and
       never accepted from a request body (validateJobMeta drops it). */
   proof: JobProofMeta | null;
@@ -231,6 +236,7 @@ export const EMPTY_JOB_META: JobMeta = {
   special: false,
   story: null,
   sources: [],
+  btsGigs: [],
   proof: null,
 };
 
@@ -346,6 +352,7 @@ export function parseJobMeta(raw: unknown): JobMeta {
     special: obj.special === true,
     story: parseStory(obj.story),
     sources: parseSources(obj.sources),
+    btsGigs: parseBtsGigs(obj.btsGigs),
     proof: parseProof(obj.proof),
   };
 }
@@ -468,6 +475,10 @@ export function validateJobMeta(
     const err = sourcesError(obj.sources);
     if (err) return { error: err };
   }
+  if (obj.btsGigs != null) {
+    const err = btsGigsError(obj.btsGigs);
+    if (err) return { error: err };
+  }
 
   // proof is the server's to count (job-proof.ts): a request body never sets it.
   return { meta: { ...parseJobMeta(obj), proof: null } };
@@ -506,7 +517,7 @@ export function guardPublishedStory(
 }
 
 /** The case-study fields (2026-11-23), which older clients do not send. */
-export const CASE_STUDY_KEYS = ["special", "story", "sources"] as const;
+export const CASE_STUDY_KEYS = ["special", "story", "sources", "btsGigs"] as const;
 
 /**
  * A job save replaces the whole document, so a body that OMITS a case-study

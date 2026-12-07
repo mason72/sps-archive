@@ -10,6 +10,7 @@ import {
   type JobSource,
   type JobStoryMeta,
 } from "@/lib/site/jobs";
+import { MAX_JOB_BTS_GIGS } from "@/lib/site/job-bts";
 
 /**
  * The case-study half of the job form (twodudesphoto.com/work/<slug>):
@@ -71,6 +72,13 @@ const SOURCE_LABEL: Record<JobStoryMeta["source"], string> = {
   claude: "Claude",
   scout: "Scout",
 };
+
+interface BtsGig {
+  gigId: string;
+  name: string;
+  postcards: number;
+  public: number;
+}
 
 interface Props {
   meta: JobMeta;
@@ -176,6 +184,46 @@ export function JobStoryPanel({
       ...prev,
       sources: prev.sources.map((s) => (s.eventId === id ? { ...s, people: !s.people } : s)),
     }));
+
+  // Scout gigs this job can draw its Behind the scenes from.
+  const [gigs, setGigs] = useState<BtsGig[]>([]);
+  const [gigsState, setGigsState] = useState<"loading" | "ready" | "failed">("loading");
+  useEffect(() => {
+    let live = true;
+    fetch("/api/site/jobs/bts-gigs")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((data: { gigs?: BtsGig[] }) => {
+        if (!live) return;
+        setGigs(Array.isArray(data.gigs) ? data.gigs : []);
+        setGigsState("ready");
+      })
+      .catch(() => live && setGigsState("failed"));
+    return () => {
+      live = false;
+    };
+  }, []);
+  // Linked gigs first (a linked gig the list no longer has is still shown, so
+  // it can be unlinked), then the rest as Scout Road orders them.
+  const gigRows = useMemo(() => {
+    const byId = new Map(gigs.map((g) => [g.gigId, g]));
+    const linkedRows = meta.btsGigs.map((id) => {
+      const g = byId.get(id);
+      // Counts exist only for a gig the loaded list has. Before the list
+      // arrives (or if it failed) the row says so and shows no numbers.
+      return g
+        ? { ...g, state: "known" as const }
+        : { gigId: id, name: id, postcards: 0, public: 0, state: gigsState === "ready" ? ("gone" as const) : ("pending" as const) };
+    });
+    const rest = gigs.filter((g) => !meta.btsGigs.includes(g.gigId)).map((g) => ({ ...g, state: "known" as const }));
+    return [...linkedRows, ...rest];
+  }, [gigs, meta.btsGigs, gigsState]);
+  const gigsFull = meta.btsGigs.length >= MAX_JOB_BTS_GIGS;
+  const toggleGig = (gigId: string) =>
+    setMeta((prev) => {
+      if (prev.btsGigs.includes(gigId)) return { ...prev, btsGigs: prev.btsGigs.filter((g) => g !== gigId) };
+      // The server refuses an 11th and would fail the whole save with it.
+      return prev.btsGigs.length >= MAX_JOB_BTS_GIGS ? prev : { ...prev, btsGigs: [...prev.btsGigs, gigId] };
+    });
 
   const story = meta.story;
   const setStory = (patch: Partial<JobStoryMeta>) =>
@@ -324,6 +372,67 @@ export function JobStoryPanel({
             "The site's proof numbers and day chart are counted from these, never typed."
           )}{" "}
           Turn on People only for headshot galleries: event coverage finds a fraction of the faces.
+        </p>
+      </div>
+
+      {/* Crew BTS from Scout */}
+      <div className="space-y-2">
+        <label className={labelClass}>Crew BTS from Scout</label>
+        {gigsState === "loading" && <p className="text-[12px] text-stone-400">Loading gigs…</p>}
+        {gigsState === "failed" && (
+          <p className="text-[12px] text-amber-600">
+            Couldn&apos;t load the Scout gigs. Reopen this form to retry. The saved link is kept.
+          </p>
+        )}
+        {gigsState === "ready" && gigRows.length === 0 && (
+          <p className="text-[12px] text-stone-400">No Scout gigs have postcards yet.</p>
+        )}
+        {gigRows.length > 0 && (
+          <ul className="max-h-56 overflow-y-auto divide-y divide-stone-100 border-y border-stone-100">
+            {gigRows.map((g) => {
+              const on = meta.btsGigs.includes(g.gigId);
+              return (
+                <li key={g.gigId}>
+                  <button
+                    type="button"
+                    onClick={() => toggleGig(g.gigId)}
+                    aria-pressed={on}
+                    disabled={!on && gigsFull}
+                    className="flex w-full items-center gap-3 py-2 text-left disabled:opacity-40"
+                  >
+                    <span
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center border transition-colors ${
+                        on ? "border-stone-900 bg-stone-900 text-white" : "border-stone-200 text-transparent"
+                      }`}
+                    >
+                      <Check className="h-3 w-3" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className={`block truncate text-[13px] ${g.state === "gone" ? "text-amber-600" : "text-stone-900"}`}>
+                        {g.state === "known" ? g.name : "Linked Scout gig"}
+                      </span>
+                      <span className="block text-[11px] text-stone-400">
+                        {g.state === "known"
+                          ? `${n(g.postcards)} ${g.postcards === 1 ? "postcard" : "postcards"} · ${
+                              g.public === 0 ? "none public yet" : `${n(g.public)} public`
+                            }`
+                          : g.state === "gone"
+                            ? "Not in Scout Road any more. Untick to unlink."
+                            : gigsState === "failed"
+                              ? "Couldn't load its name or counts."
+                              : "Loading…"}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="text-[11px] leading-relaxed text-stone-400">
+          {gigsFull ? `${MAX_JOB_BTS_GIGS} gigs is the most a job can link. ` : ""}
+          Only postcards an admin marked Public in Scout show on this job&apos;s page, as its Behind the scenes.
+          Order and removal: the &ldquo;BTS — Job pages&rdquo; section of TDP Website.
         </p>
       </div>
 

@@ -1524,6 +1524,7 @@ export type Database = {
           postcard_id: string
           published_at: string | null
           published_target: string | null
+          site_public_at: string | null
           section_id: string | null
         }
         Insert: {
@@ -1539,6 +1540,7 @@ export type Database = {
           postcard_id: string
           published_at?: string | null
           published_target?: string | null
+          site_public_at?: string | null
           section_id?: string | null
         }
         Update: {
@@ -1554,6 +1556,7 @@ export type Database = {
           postcard_id?: string
           published_at?: string | null
           published_target?: string | null
+          site_public_at?: string | null
           section_id?: string | null
         }
         Relationships: [
