@@ -95,11 +95,22 @@ export async function GET(request: NextRequest) {
     }
 
     if (searchType === "filename" || searchType === "auto") {
-      // Try filename search first
-      const filenameResults = await galleryOnly(
-        supabase,
-        await searchByFilename(supabase, query, scopeEventIds, limit)
-      );
+      // Try filename search first. In auto mode a failed filename lookup is
+      // reported and treated as "no filename hits", so the semantic search
+      // still runs: a description ("people laughing") matches no filename,
+      // which is the slowest case (a full scan, ~4 s at 1.68 M photos) and
+      // the first to reach the statement timeout as the archive grows.
+      let filenameResults: Awaited<ReturnType<typeof searchByFilename>> = [];
+      try {
+        filenameResults = await galleryOnly(
+          supabase,
+          await searchByFilename(supabase, user!.id, query, requestedEventId, limit)
+        );
+      } catch (err) {
+        if (searchType !== "auto") throw err;
+        const { reportSystemError } = await import("@/lib/monitoring/report");
+        await reportSystemError("search", err, { searchType, leg: "filename" });
+      }
 
       if (filenameResults.length > 0 || searchType === "filename") {
         return NextResponse.json({
@@ -145,29 +156,29 @@ export async function GET(request: NextRequest) {
 /** Search by filename or parsed name (fast, exact-ish matching) */
 async function searchByFilename(
   supabase: SupabaseDB,
+  userId: string,
   query: string,
-  scopeEventIds: string[],
+  eventId: string | undefined,
   limit: number
 ) {
-  // Neutralize PostgREST filter metacharacters in the user's query so a comma
-  // or paren can't perturb the .or() expression (can't broaden past the owned
-  // scope — the .in() still ANDs — but keeps the filter well-formed).
-  const safe = query.replace(/[,()\\%_]/g, " ").trim();
-  const dbQuery = supabase
-    .from("images")
-    .select("id, event_id, original_filename, parsed_name, r2_key, aesthetic_score, stack_id, stack_rank")
-    // Ownership scope: only the caller's events (never the whole archive).
-    .in("event_id", scopeEventIds)
-    .or(`original_filename.ilike.%${safe}%,parsed_name.ilike.%${safe}%`)
-    .order("original_filename")
-    .limit(limit);
-
-  const { data, error } = await dbQuery;
+  // Ownership is scoped INSIDE the database by user id (migration 106), the
+  // way semantic search already was. This used to send every owned event id
+  // in one PostgREST in() filter, which travels in the URL: at 1,479 events
+  // the gateway answered a bodiless 400 ("Bad Request") and archive-wide
+  // search failed for every query (2026-12-07). Chunking the list fixed the
+  // 400 but took 11.8 s for "smith"; the function takes 0.6 s. The function
+  // matches the query literally, so "IMG_4532" no longer needs its _ blanked.
+  const { data, error } = await supabase.rpc("search_images_by_filename", {
+    target_user_id: userId,
+    query: query.trim(),
+    target_event_id: eventId,
+    match_count: limit,
+  });
   if (error) throw error;
 
   // Same duplicate-row collapse as the semantic path.
   const seen = new Set<string>();
-  const deduped = (data || []).filter((img: Record<string, unknown>) => {
+  const deduped = (data ?? []).filter((img: Record<string, unknown>) => {
     const key = `${img.event_id}:${img.original_filename}`;
     if (seen.has(key)) return false;
     seen.add(key);

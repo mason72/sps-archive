@@ -6,6 +6,23 @@ import {
 import { coverRasterKey } from "@/lib/cover/pool";
 import { resolveShareImageScope } from "@/lib/gallery/share-scope";
 import type { createServiceClient } from "@/lib/supabase/server";
+import {
+  fetchPagesInWaves,
+  idChunks,
+  PAGE_FETCH_CONCURRENCY,
+  readAllRows,
+} from "@/lib/supabase/paged";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type ShareRow = {
+  id: string;
+  event_id: string;
+  slug: string;
+  share_type: string;
+  image_ids: string[] | null;
+  created_at: string;
+};
 
 type SupabaseClient = ReturnType<typeof createServiceClient>;
 
@@ -55,9 +72,9 @@ export interface EventEnrichment {
  * Resolve cover-thumbnail + active-share-slug for a page of events using a
  * FIXED number of batched queries (was ~3 per event — an N+1 that made the
  * dashboard crawl for photographers with many events):
- *   1. cover images by id (one .in())
+ *   1. cover images by id (in() chunks of 100)
  *   2. earliest image per remaining event (one DISTINCT ON RPC)
- *   3. active shares for all events (one .in())
+ *   3. active shares for all events (in() chunks of 100)
  * Presigning is local HMAC, so it parallelizes without DB round-trips.
  */
 export async function enrichEvents(
@@ -83,9 +100,12 @@ export async function enrichEvents(
   // photographer switches to mosaic/color/fade, so honoring it regardless of
   // type made the archive card show a stale, unrelated photo long after the
   // real cover changed (Justin, 2026-08-10). Raster covers are resolved in 1b.
+  // Only well-formed uuids reach the query: `imageId` is client-written, and
+  // one malformed value would fail its whole chunk (Postgres 22P02), taking
+  // every card's cover and share link with it (review, 2026-12-08).
   const coverImageIds = events
     .map(coverImageIdFor)
-    .filter((id): id is string => !!id);
+    .filter((id): id is string => !!id && UUID.test(id));
 
   const coverKeyById = new Map<string, string>();
   const coverOwnerById = new Map<string, string>();
@@ -95,11 +115,17 @@ export async function enrichEvents(
     // that owner is the event's own (below). `settings.cover.imageId` is
     // client-written, so an account could name another account's photo and
     // this list signed it back as its card (pilot audit, 2026-11-14).
-    const { data: coverImgs } = await supabase
-      .from("images")
-      .select("id, r2_key, focal_x, focal_y, events!event_id!inner(user_id)")
-      .in("id", coverImageIds);
-    for (const img of coverImgs ?? []) {
+    const idChunksOfCovers = idChunks(coverImageIds);
+    const coverPages = await fetchPagesInWaves(
+      (i) =>
+        supabase
+          .from("images")
+          .select("id, r2_key, focal_x, focal_y, events!event_id!inner(user_id)")
+          .in("id", idChunksOfCovers[i]),
+      0,
+      idChunksOfCovers.length
+    );
+    for (const img of coverPages.flatMap((p) => p.data ?? [])) {
       const owner = (img.events as { user_id?: string } | null)?.user_id;
       if (owner) coverOwnerById.set(img.id, owner);
       coverKeyById.set(img.id, img.r2_key);
@@ -166,13 +192,33 @@ export async function enrichEvents(
   //    share, else newest of any type (matches the old per-event logic).
   const shareSlugByEvent = new Map<string, string>();
   const fullLocked = new Set<string>();
-  const { data: shares } = await supabase
-    .from("shares")
-    .select("event_id, slug, share_type, image_ids, created_at")
-    .in("event_id", eventIds)
-    .eq("is_active", true)
-    .order("created_at", { ascending: false }); // newest first
-  for (const s of shares ?? []) {
+  //    100 events per request: Event Intel enriches EVERY event (1,479 on
+  //    2026-12-07), and one in() list that long is a URL the gateway answers
+  //    with a bodiless 400, which this read used to drop on the floor.
+  const shareChunks = idChunks(eventIds);
+  //    Each chunk is PAGED: 100 events can hold more than PostgREST's
+  //    1,000-row cap (Books mints one share per guest), and a truncated read
+  //    could drop an event's "full" share.
+  const shares: ShareRow[] = [];
+  for (let i = 0; i < shareChunks.length; i += PAGE_FETCH_CONCURRENCY) {
+    const wave = await Promise.all(
+      shareChunks.slice(i, i + PAGE_FETCH_CONCURRENCY).map((chunk) =>
+        readAllRows<ShareRow>(() =>
+          supabase
+            .from("shares")
+            .select("id, event_id, slug, share_type, image_ids, created_at")
+            .in("event_id", chunk)
+            .eq("is_active", true)
+        )
+      )
+    );
+    for (const rows of wave) shares.push(...rows);
+  }
+  // Newest first, across chunks, by parsed time. Not localeCompare on the
+  // strings: collation sorts "." before "+", so "…:01.5+00:00" came out older
+  // than "…:01+00:00" (review, 2026-12-08).
+  shares.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  for (const s of shares) {
     if (fullLocked.has(s.event_id)) continue;
     // The any-type fallback must not offer a share the guest routes refuse to
     // serve — that would be a dashboard link straight to a 404.
