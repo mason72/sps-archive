@@ -52,6 +52,7 @@ import { extractExif } from "@/lib/upload/parse-filename";
 import { reportSystemError } from "@/lib/monitoring/report";
 import { inngest } from "@/lib/inngest/client";
 import { WEBSITE_EVENT_SLUG, ensureWebsiteSections, getOrCreateWebsiteGallery, getWebsiteSection } from "@/lib/site/gallery";
+import { scheduleSiteRevalidate } from "@/lib/site/revalidate";
 import { JOB_BTS_SCENE } from "@/lib/site/job-bts";
 import { syncSitePublication } from "@/lib/site/membership";
 import {
@@ -1106,6 +1107,10 @@ export async function setPostcardSitePublic(
 
   if (!isPublic) {
     await stampSitePublic(db, postcardId, null);
+    // The feed dropped the frame with that write, but the website caches the
+    // feed. Ping it now: a locked section below skips the sync that would
+    // otherwise ping, and the cached page would keep the frame.
+    scheduleSiteRevalidate();
     const ownerId = await loadOwnerUserId(db);
     const section = await jobBtsSection(db, ownerId);
     const { data: member, error: memErr } = await db
@@ -1193,6 +1198,13 @@ export async function setPostcardSitePublic(
 export async function deletePostcard(db: ScoutDb, postcardId: string) {
   const link = await requireLink(db, postcardId);
   const imageId = link.image_id;
+
+  // Off every job page FIRST, before the lock check below can refuse. A
+  // deleted postcard has no row in Scout's website work list, so no "hide"
+  // will ever follow: without this, a locked section would leave the frame
+  // on a public job page for as long as it stayed locked.
+  await stampSitePublic(db, postcardId, null);
+  scheduleSiteRevalidate();
 
   const { data: memberships, error: memErr } = await db
     .from("section_images")

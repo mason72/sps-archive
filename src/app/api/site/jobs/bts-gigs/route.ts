@@ -32,6 +32,7 @@ export async function GET() {
       .from("sections")
       .select("id, name, job_meta, created_at")
       .eq("event_id", road.id)
+      .eq("job_meta->>kind", "scout-gig") // filter first, so the cap counts gigs only
       .order("created_at", { ascending: false })
       .limit(500);
     if (secErr) throw secErr;

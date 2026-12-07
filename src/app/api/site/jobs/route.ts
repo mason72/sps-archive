@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
 import { verifySharedSecret } from "@/lib/sps-integration/auth";
 import {
@@ -253,7 +253,15 @@ export async function GET(request: NextRequest) {
           clearTimeout(timer);
         }
       } catch (err) {
-        await reportSystemError("site.jobs.bts", err, { jobs: jobsWithGigs.length });
+        // Not awaited: the report writes to the same database that may have
+        // just timed out, and the feed must not wait on it. after() keeps the
+        // function alive to deliver it once the response has gone.
+        const report = () => reportSystemError("site.jobs.bts", err, { jobs: jobsWithGigs.length });
+        try {
+          after(report);
+        } catch {
+          void report(); // no request scope (tests, scripts)
+        }
       }
     }
 
