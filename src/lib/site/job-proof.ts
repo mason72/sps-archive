@@ -21,7 +21,8 @@
  * rows ingested before 2026-09-24 (stored in the ingesting machine's zone,
  * docs/GOTCHAS.md), can split one real day in two or merge two into one.
  * Check the day count against the job's duration before publishing a story
- * that quotes it.
+ * that quotes it. The one case the code catches by itself (2026-12-07): a run
+ * of 24 hours or more, which returns no heartbeat (see heartbeatDays).
  */
 
 import { readAllRows } from "@/lib/supabase/paged";
@@ -37,7 +38,8 @@ const HOUR_MS = 60 * 60 * 1000;
 
 /**
  * Split capture times into days (runs with no 4h+ gap) and bin each into
- * photos per hour from that day's first frame. Null when nothing qualifies.
+ * photos per hour from that day's first frame. Null when nothing qualifies,
+ * and null when any run lasts 24 hours or more (mixed camera clocks).
  */
 export function heartbeatDays(times: number[]): number[][] | null {
   const sorted = times.filter((t) => Number.isFinite(t)).sort((a, b) => a - b);
@@ -47,10 +49,15 @@ export function heartbeatDays(times: number[]): number[][] | null {
     if (i === sorted.length || sorted[i] - sorted[i - 1] >= DAY_GAP_MS) {
       const run = sorted.slice(start, i);
       if (run.length >= MIN_DAY_PHOTOS) {
+        // Nobody shoots for 24 hours with no 4-hour pause. A run that long is
+        // cameras on different clocks filling each other's nights (Microsoft
+        // Accelerate 2026: four bodies, three real days, read as one 24-hour
+        // "day" built from 3,337 of 7,452 frames). No day in such a set can
+        // be trusted, so there is no heartbeat at all rather than a wrong one.
+        if (run[run.length - 1] - run[0] >= MAX_DAY_HOURS * HOUR_MS) return null;
         const bins: number[] = [];
         for (const t of run) {
           const h = Math.floor((t - run[0]) / HOUR_MS);
-          if (h >= MAX_DAY_HOURS) break; // sorted: everything after is later still
           while (bins.length <= h) bins.push(0);
           bins[h]++;
         }

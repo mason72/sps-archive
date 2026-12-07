@@ -39,11 +39,25 @@ describe("heartbeatDays", () => {
     expect(heartbeatDays([NaN, T0])).toBeNull();
   });
 
-  it("caps a day at 24 hours", () => {
+  it("gives no heartbeat when a run never pauses for 24 hours (mixed camera clocks)", () => {
     // frames every 2 hours for 30 hours: no 4h gap, one long run
     const run = Array.from({ length: 16 }, (_, i) => T0 + i * 2 * H);
+    expect(heartbeatDays(run)).toBeNull();
+  });
+
+  it("drops the good days too when one run is merged clocks", () => {
+    const merged = Array.from({ length: 16 }, (_, i) => T0 + i * 2 * H);
+    const good = frames(T0 + 72 * H, 3, 30);
+    expect(heartbeatDays(good)).toEqual([[10, 10, 10]]);
+    expect(heartbeatDays([...merged, ...good])).toBeNull();
+  });
+
+  it("keeps a long real day that stays under 24 hours", () => {
+    // 23 hours with a frame every 2 hours and 12 frames in all
+    const run = Array.from({ length: 12 }, (_, i) => T0 + i * 2 * H);
     const days = heartbeatDays(run)!;
-    expect(days[0].length).toBeLessThanOrEqual(24);
+    expect(days).toHaveLength(1);
+    expect(days[0]).toHaveLength(23);
   });
 });
 
