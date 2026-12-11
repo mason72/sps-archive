@@ -401,6 +401,9 @@ export async function POST(request: NextRequest) {
       if (!firstSpelling.has(r.toLowerCase())) firstSpelling.set(r.toLowerCase(), r);
     }
     const uniqueRecipients = [...firstSpelling.values()];
+    if (uniqueRecipients.length === 0) {
+      return NextResponse.json({ error: "At least one recipient is required" }, { status: 400 });
+    }
 
     // The archived copy has the guest-list token stripped out. The whole
     // point of storing only its SHA-256 is that the database never holds a
@@ -411,8 +414,9 @@ export async function POST(request: NextRequest) {
       : renderedHtml;
 
     // "sending" is never read as sent: gallery status counts only "sent"
-    // (events/status.ts), and the row only stays "sending" if this function
-    // dies mid-send, when nobody knows.
+    // (events/status.ts). It stays "sending" when the outcome is unknown (a
+    // timeout, or this function dying mid-send) until the webhook hears about
+    // any of its emails and moves it to "sent".
     const { data: send, error: sendInsertError } = await supabase
       .from("email_sends")
       .insert({
@@ -428,7 +432,8 @@ export async function POST(request: NextRequest) {
       .single();
     if (sendInsertError || !send) throw sendInsertError ?? new Error("email_sends insert returned no row");
 
-    let status: "sent" | "failed" | "preview" = "preview";
+    // "unknown": the call timed out or dropped, so Resend may have sent it.
+    let status: "sent" | "failed" | "preview" | "unknown" = "preview";
     if (resendKey) {
       const now = new Date().toISOString();
       const deliveries = uniqueRecipients.map((email) => ({
@@ -458,19 +463,24 @@ export async function POST(request: NextRequest) {
           headers: {
             Authorization: `Bearer ${resendKey}`,
             "Content-Type": "application/json",
+            // Same send, same key: a retried call cannot mail clients twice.
+            "Idempotency-Key": `gallery-send-${send.id}`,
           },
-          body: JSON.stringify(
-            deliveries.map((d, i) => ({
+          body: JSON.stringify([
+            ...deliveries.map((d) => ({
               from,
               to: [d.email],
-              // The photographer's copy rides on the first email only: one
-              // copy, not one per client, and still invisible to clients.
-              ...(i === 0 && sendCopy && user!.email ? { bcc: [user!.email] } : {}),
               subject,
               html: renderedHtml,
               tags: [{ name: DELIVERY_TAG, value: d.id }],
-            }))
-          ),
+            })),
+            // The photographer's copy is its OWN email, LAST, and untagged.
+            // As a BCC on a client's email it shared that client's tag, so the
+            // owner's own bounce would have been reported as the client's
+            // (review, 2026-12-11). Last keeps the answer's ids aligned with
+            // `deliveries` by index.
+            ...(sendCopy && user!.email ? [{ from, to: [user!.email], subject, html: renderedHtml }] : []),
+          ]),
           // fetch has no timeout of its own. Past this the outcome is
           // unknown: the rows stay "sending" and the webhook settles them.
           signal: AbortSignal.timeout(30_000),
@@ -527,20 +537,26 @@ export async function POST(request: NextRequest) {
         }
       } catch (err) {
         // A timeout or a dropped connection: Resend may or may not have sent.
-        // The rows stay "sending" and the tagged webhook events settle them.
+        // Calling it "failed" invited a resend and a duplicate in every
+        // client's inbox (review, 2026-12-11). The send and its rows stay
+        // "sending"; the tagged webhook events settle them, and the composer
+        // asks the photographer to check the Sent list before trying again.
         console.error("Resend send failed:", err);
         void reportSystemError("emails.send", err, { userId: user!.id, eventId: ownedEventId ?? undefined });
-        status = "failed";
+        status = "unknown";
       }
 
-      const { error: statusError } = await supabase
-        .from("email_sends")
-        .update({ status })
-        .eq("id", send.id)
-        .eq("user_id", user!.id);
-      if (statusError) {
-        // The emails went (or didn't) regardless; only the summary row is stale.
-        void reportSystemError("emails/send:status-update", statusError, { userId: user!.id });
+      if (status !== "unknown") {
+        const { error: statusError } = await supabase
+          .from("email_sends")
+          .update({ status })
+          .eq("id", send.id)
+          .eq("user_id", user!.id)
+          .eq("status", "sending");
+        if (statusError) {
+          // The emails went (or didn't) regardless; only the summary row is stale.
+          void reportSystemError("emails/send:status-update", statusError, { userId: user!.id });
+        }
       }
     }
 
@@ -556,7 +572,9 @@ export async function POST(request: NextRequest) {
           ? "Email recorded (no email provider configured — add RESEND_API_KEY to .env.local to send)"
           : status === "sent"
             ? "Email sent successfully"
-            : "Email send failed",
+            : status === "unknown"
+              ? "Couldn't confirm the send. Check the Sent list before sending again."
+              : "Email send failed",
     });
   } catch (error) {
     console.error("Send email error:", error);

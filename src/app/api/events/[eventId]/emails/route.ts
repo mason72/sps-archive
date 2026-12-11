@@ -85,7 +85,14 @@ export async function GET(
             statusAt: r.status_at,
             detail: r.detail,
           }))
-        : recipients.map((email) => ({ email, status: "legacy", statusAt: s.sent_at, detail: null }));
+        : // A send from before per-recipient rows: "Sent", unless the whole
+          // send failed at the time, which must not read as reached.
+          recipients.map((email) => ({
+            email,
+            status: s.status === "failed" ? "failed" : "legacy",
+            statusAt: s.sent_at,
+            detail: null,
+          }));
 
       return {
         id: s.id,

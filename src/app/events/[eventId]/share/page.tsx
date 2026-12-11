@@ -333,6 +333,20 @@ function ShareComposePage() {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(body?.error || "Failed to send email");
       }
+      // A 200 is not a send: read what the server says happened. This used
+      // to toast "Email sent" for a send Resend had refused.
+      const result = (await res.json().catch(() => null)) as { send?: { status?: string } } | null;
+      const sendStatus = result?.send?.status;
+      if (sendStatus === "failed") {
+        void history.reload();
+        throw new Error("The email service refused this email, so nobody got it. Try again.");
+      }
+      if (sendStatus === "unknown") {
+        void history.reload();
+        toast.warning("Couldn't confirm the send. Check the Sent list before sending again.");
+        document.getElementById("sent")?.scrollIntoView({ block: "start", behavior: "smooth" });
+        return;
+      }
       toast.success(`Email sent to ${recipientList.length} recipient${recipientList.length > 1 ? "s" : ""}`);
       router.push(`/events/${eventId}`);
     } catch (err) {
@@ -356,6 +370,7 @@ function ShareComposePage() {
     guestList,
     includeRecap,
     router,
+    history,
   ]);
 
   if (!user) return null;

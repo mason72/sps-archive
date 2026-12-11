@@ -95,9 +95,9 @@ describe("POST /api/emails/send: per-recipient delivery", () => {
 
   const sendTo = (recipients: string[]) => POST(req({ recipients }));
 
-  it("sends one tagged email per recipient, dedupes, and copies the owner once", async () => {
+  it("sends one tagged email per recipient, dedupes, and copies the owner once, untagged", async () => {
     fetchMock.mockResolvedValue(
-      new Response(JSON.stringify({ data: [{ id: "re_1" }, { id: "re_2" }] }), { status: 200 })
+      new Response(JSON.stringify({ data: [{ id: "re_1" }, { id: "re_2" }, { id: "re_owner" }] }), { status: 200 })
     );
     const res = await sendTo(["a@x.test", "b@x.test", "A@x.test "]);
     expect(res.status).toBe(200);
@@ -106,14 +106,17 @@ describe("POST /api/emails/send: per-recipient delivery", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("https://api.resend.com/emails/batch");
     const batch = JSON.parse(init.body as string) as { to: string[]; bcc?: string[]; tags: { name: string; value: string }[] }[];
-    expect(batch.map((e) => e.to)).toEqual([["a@x.test"], ["b@x.test"]]);
-    expect(batch[0].bcc).toEqual(["me@studio.test"]);
-    expect(batch[1].bcc).toBeUndefined();
+    // The owner's copy is its own email, last, with no tag: their bounce can
+    // never be reported as a client's.
+    expect(batch.map((e) => e.to)).toEqual([["a@x.test"], ["b@x.test"], ["me@studio.test"]]);
+    expect(batch.every((e) => e.bcc === undefined)).toBe(true);
+    expect(batch[2].tags).toBeUndefined();
+    expect((init.headers as Record<string, string>)["Idempotency-Key"]).toMatch(/^gallery-send-/);
 
     const rows = h.db!.tables.email_send_recipients;
     expect(rows).toHaveLength(2);
-    // Each email's tag is its own row's id.
-    expect(batch.map((e) => e.tags[0])).toEqual(rows.map((r) => ({ name: "pt_delivery", value: r.id })));
+    // Each client email's tag is its own row's id.
+    expect(batch.slice(0, 2).map((e) => e.tags[0])).toEqual(rows.map((r) => ({ name: "pt_delivery", value: r.id })));
     expect(rows.map((r) => [r.status, r.resend_id])).toEqual([
       ["sent", "re_1"],
       ["sent", "re_2"],
@@ -142,11 +145,19 @@ describe("POST /api/emails/send: per-recipient delivery", () => {
     expect(h.db!.tables.email_sends[0].status).toBe("failed");
   });
 
-  it("leaves rows 'sending' when the outcome is unknown (timeout)", async () => {
+  it("says 'unknown', not 'failed', when the call times out (a resend would duplicate)", async () => {
     fetchMock.mockRejectedValue(new DOMException("timed out", "TimeoutError"));
-    await sendTo(["a@x.test"]);
+    const res = await sendTo(["a@x.test"]);
+    expect((await res.json()).send.status).toBe("unknown");
     expect(h.db!.tables.email_send_recipients[0].status).toBe("sending");
-    expect(h.db!.tables.email_sends[0].status).toBe("failed");
+    expect(h.db!.tables.email_sends[0].status).toBe("sending");
+  });
+
+  it("refuses an all-blank recipient list before anything is recorded", async () => {
+    const res = await sendTo(["  ", ""]);
+    expect(res.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(h.db!.tables.email_sends).toHaveLength(0);
   });
 
   it("sends nothing when the delivery rows cannot be written", async () => {

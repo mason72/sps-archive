@@ -82,6 +82,9 @@ export async function POST(request: NextRequest) {
       detail = undeliveredDetail(data);
       if (detail) patch.detail = detail;
     }
+    // The alert is claimed IN the same conditional write as the status, so
+    // exactly one call both moves the row and owns the alert.
+    if (UNDELIVERED.has(next) && !row.alerted_at) patch.alerted_at = new Date().toISOString();
   }
   if (Object.keys(patch).length === 0) return NextResponse.json({ ok: true, unchanged: true });
 
@@ -99,20 +102,18 @@ export async function POST(request: NextRequest) {
   }
   if (!updated || updated.length === 0) return NextResponse.json({ error: "changed" }, { status: 409 });
 
-  if (next && UNDELIVERED.has(next) && !row.alerted_at) {
-    // Claim the alert before sending it, so a retried event cannot send twice.
-    const { data: claimed, error: claimError } = await db
-      .from("email_send_recipients")
-      .update({ alerted_at: new Date().toISOString() })
-      .eq("id", row.id)
-      .is("alerted_at", null)
-      .select("id");
-    if (claimError) {
-      void reportSystemError("webhooks/resend:claim-alert", claimError);
-    } else if (claimed && claimed.length === 1) {
-      await sendBounceAlert(db, row, next, detail);
-    }
-  }
+  // Any event about one of its emails proves Resend took the send, so a send
+  // left "sending" by a timeout becomes "sent" (gallery status counts only
+  // "sent"). Conditional, so it never touches a settled send.
+  const { error: sendError } = await db
+    .from("email_sends")
+    .update({ status: "sent" })
+    .eq("id", row.send_id)
+    .eq("user_id", row.user_id)
+    .eq("status", "sending");
+  if (sendError) void reportSystemError("webhooks/resend:send-status", sendError);
+
+  if (patch.alerted_at) await sendBounceAlert(db, row, next!, detail);
 
   return NextResponse.json({ ok: true, status: next ?? current });
 }

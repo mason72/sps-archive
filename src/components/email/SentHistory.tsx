@@ -52,7 +52,7 @@ export function useSendHistory(eventId: string | undefined) {
     void reload();
   }, [reload]);
 
-  return { sends, failed, reload };
+  return useMemo(() => ({ sends, failed, reload }), [sends, failed, reload]);
 }
 
 const UNDELIVERED = new Set(["bounced", "suppressed", "failed"]);

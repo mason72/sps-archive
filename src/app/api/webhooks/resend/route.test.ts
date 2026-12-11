@@ -119,6 +119,16 @@ describe("POST /api/webhooks/resend", () => {
     expect(row().status).toBe("bounced");
   });
 
+  it("settles a send a timeout left 'sending', and only that", async () => {
+    h.db!.tables.email_sends[0].status = "sending";
+    await POST(signed(ev("email.sent")));
+    expect(h.db!.tables.email_sends[0].status).toBe("sent");
+    h.db!.tables.email_sends[0].status = "failed";
+    row().status = "sent";
+    await POST(signed(ev("email.delivered")));
+    expect(h.db!.tables.email_sends[0].status).toBe("failed");
+  });
+
   it("ignores opens and clicks", async () => {
     await POST(signed(ev("email.opened")));
     expect(row().status).toBe("sent");
