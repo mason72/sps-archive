@@ -342,6 +342,44 @@ describe("POST /api/integrations/books/guest-find: scope", () => {
   });
 });
 
+describe("POST /api/integrations/books/guest-find: review fixes", () => {
+  it("counts every event of an SPS id before refusing too_broad (no limit ahead of the filter)", async () => {
+    for (let i = 0; i < 12; i++) {
+      db.tables.events.push({
+        id: `00000000-0000-4000-8000-0000000002${String(i).padStart(2, "0")}`,
+        slug: `copy-${i}`, user_id: OWNER, name: `Copy ${i}`, event_date: "2024-01-01",
+        settings: { spsEventId: SPS26 }, created_at: "2024-01-02T00:00:00Z",
+      });
+    }
+    const res = await POST(req(byId()));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("too_broad");
+    db.tables.events.pop();
+    expect((await POST(req(byId()))).status).toBe(200);
+  });
+
+  it("takes a null date as no date, with an event id or a query", async () => {
+    expect((await POST(req(byId({ date: null })))).status).toBe(200);
+    expect((await POST(req(byQuery({ date: null, guestKey: GUEST.replace("9f", "ee") })))).status).toBe(200);
+  });
+
+  it("reads the galleries before writing: a failed gallery read leaves no share behind", async () => {
+    // The first shares read is the slug lookup; fail the second (the gallery read).
+    let sharesReads = 0;
+    const origFrom = db.from.bind(db);
+    db.from = ((table: string) => {
+      if (table === "shares") {
+        sharesReads++;
+        if (sharesReads === 2) db.failNext = { op: "select", table: "shares", error: { message: "timeout" } };
+      }
+      return origFrom(table);
+    }) as typeof db.from;
+    const res = await POST(req(byId()));
+    expect(res.status).toBe(500);
+    expect(db.tables.shares).toEqual([]);
+  });
+});
+
 describe("POST /api/integrations/books/guest-find: refusals", () => {
   it("answers too_many_photos above 200 matches, minting nothing", async () => {
     for (let i = 0; i < 198; i++) addPhoto(EVT26, `Mandi Goyn_26-08-05_Appfolio_${2000 + i}.jpg`);

@@ -64,7 +64,8 @@ describe("filenameMatchesName", () => {
 describe("firstWordPattern: the database narrowing", () => {
   it("is built from fixed classes only, whatever the name holds", () => {
     expect(firstWordPattern("ab")).toBe(
-      "^[^A-Za-z0-9_]*(?:[aA]|[^ -~])[^A-Za-z0-9_ -]*(?:[bB]|[^ -~])[^A-Za-z0-9_ -]*(?:[ _-]|[^ -~]|$)"
+      "^[^A-Za-z0-9_]*(?:[aA]|[^ -~]|(?<=[^ -~]))[^A-Za-z0-9_ -]*(?:[bB]|[^ -~]|(?<=[^ -~]))" +
+        "[^A-Za-z0-9_ -]*(?:[ _-]|[^ -~]|$)"
     );
     // Regex syntax in the request never reaches the pattern: it is not a letter or digit.
     const words = guestNameWords("M.*a(n)d|i\\ Goyn");
@@ -96,11 +97,44 @@ describe("firstWordPattern: the database narrowing", () => {
       ["Agent 47", "Agent 47_26-08-05_Acme_1.jpg"],
       ["47 Agent", "47 Agent_26-08-05_Acme_1.jpg"],
       ["Алёна Smith", "Алёна Smith_26-08-05_Acme_1.jpg"],
+      // One character the fold turns into several letters (found in review).
+      ["김민수", "김민수_26-08-05_Samsung_001.jpg"],
+      ["Sofia Lee", "Soﬁa Lee_26-08-05_Acme_1.jpg"],
+      ["Ijsbrand Vos", "Ĳsbrand Vos_26-08-05_Acme_1.jpg"],
+      ["Dzenan Ko", "ǅenan Ko_26-08-05_Acme_1.jpg"],
+      ["Grosse Ana", "Groẞe Ana_26-08-05_Acme_1.jpg"],
+      ["Caesar Ek", "Cæsar Ek_26-08-05_Acme_1.jpg"],
+      ["Oeuvre Lu", "Œuvre Lu_26-08-05_Acme_1.jpg"],
+      ["Strasse Anna", "Straße Anna_26-08-05_Acme_1.jpg"],
     ];
     for (const [name, file] of cases) {
       expect(filenameMatchesName(file, guestNameWords(name)), `${name} | ${file} (exact)`).toBe(true);
       expect(narrows(name, file), `${name} | ${file} (narrowing)`).toBe(true);
     }
+  });
+
+  it("is a superset over every encoding of a corpus of real-world spellings", () => {
+    const names = [
+      "José Núñez", "Søren Kierkegaard", "Łukasz Żółć", "Straße Groß", "Ærø Œuvre", "Þóra Ðað",
+      "Nguyễn Thị Minh Khai", "Đỗ Ái", "Lê Hà", "Mary-Kate O’Neill", "D'Angelo Smith",
+      "김민수", "山田 太郎", "Алёна Петрова", "Ĳsbrand ǅenan", "Soﬁa Fl", "Ｍａｎｄｉ Goyn", "İlker Çelik",
+    ];
+    const encodings = (n: string) => [
+      n, n.normalize("NFC"), n.normalize("NFD"), n.normalize("NFKC"), n.normalize("NFKD"),
+      n.toUpperCase(), n.toLowerCase(), guestNameWords(n).join(" "),
+    ];
+    let checked = 0;
+    for (const n of names) {
+      for (const fileSpelling of encodings(n)) {
+        const file = `${fileSpelling}_26-08-05_Acme_1.jpg`;
+        for (const reqSpelling of encodings(n)) {
+          if (!filenameMatchesName(file, guestNameWords(reqSpelling))) continue;
+          checked++;
+          expect(narrows(reqSpelling, file), `${reqSpelling} | ${file}`).toBe(true);
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(500); // the exact rule really did accept these
   });
 
   it("keeps most other guests out of the read", () => {

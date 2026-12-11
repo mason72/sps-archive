@@ -99,14 +99,19 @@ export function filenameMatchesName(filename: string | null | undefined, nameWor
 const NON_ASCII = "[^ -~]";
 /** What may sit inside a word and is dropped by the fold: marks, apostrophes, dots. */
 const JOINERS = "[^A-Za-z0-9_ -]*";
-/** Folds that turn ONE character into two letters (ß ss, æ ae, œ oe, þ th). */
-const TWO_LETTER_FOLDS: ReadonlySet<string> = new Set(["ss", "ae", "oe", "th"]);
+/**
+ * Nothing, but only right after a non-ASCII character: one character the fold
+ * turns into SEVERAL letters (ß ss, æ ae, ﬁ fi, Ĳ ij, a Hangul syllable into
+ * its jamo) has already stood for the first of them, and stands for the rest.
+ */
+const AFTER_NON_ASCII = "(?<=[^ -~])";
 
-/** One folded letter or digit of the name, as a class the filename's spelling of it must fit. */
+/** One folded letter or digit of the name, as the filename may spell it. */
 function charUnit(c: string): string {
-  if (/^[a-z]$/.test(c)) return `(?:[${c}${c.toUpperCase()}]|${NON_ASCII})`;
-  if (/^[0-9]$/.test(c)) return `(?:${c}|${NON_ASCII})`;
-  return NON_ASCII;
+  const own = /^[a-z]$/.test(c) ? `[${c}${c.toUpperCase()}]` : /^[0-9]$/.test(c) ? c : null;
+  return own
+    ? `(?:${own}|${NON_ASCII}|${AFTER_NON_ASCII})`
+    : `(?:${NON_ASCII}|${AFTER_NON_ASCII})`;
 }
 
 /**
@@ -116,30 +121,24 @@ function charUnit(c: string): string {
  * decides. `word` is one element of `guestNameWords`, so it holds letters and
  * digits only, and each one becomes a fixed class:
  *
- *   - an ASCII letter matches itself in either case, or any one non-ASCII
- *     character (the file may carry the accent the request lacks, composed);
+ *   - an ASCII letter or digit matches itself (either case), or any one
+ *     non-ASCII character (the file carries an accent the request lacks), or
+ *     nothing right after a non-ASCII character (that character folded into
+ *     several letters: ß, æ, ﬁ, Ĳ, Hangul);
  *   - between and after letters, anything but ASCII letters, digits, "_",
  *     space and hyphen may sit (a decomposed accent, an apostrophe);
- *   - a pair that one character folds to (ss, ae, oe, th) may be that one
- *     non-ASCII character;
  *   - the word ends at a space, "_", a hyphen, a non-ASCII character (a
  *     no-break space) or the end of the text.
  *
- * Anchored at the start (after anything but letters, digits and "_"), so a
- * guest whose name appears later in someone else's filename is not read.
+ * Why that is a superset: in a filename that matches exactly, each ASCII
+ * letter or digit of the first word folds to itself, ASCII punctuation to
+ * nothing, and each non-ASCII character to zero or more letters. Every one of
+ * those has a branch above. Anchored at the start (after anything but
+ * letters, digits and "_"), so a guest whose name appears later in someone
+ * else's filename is not read.
  */
 export function firstWordPattern(word: string): string {
-  const units: string[] = [];
-  const chars = [...word];
-  for (let i = 0; i < chars.length; i++) {
-    const pair = chars[i] + (chars[i + 1] ?? "");
-    if (TWO_LETTER_FOLDS.has(pair)) {
-      units.push(`(?:${charUnit(chars[i])}${JOINERS}${charUnit(chars[i + 1])}|${NON_ASCII})`);
-      i++;
-    } else {
-      units.push(charUnit(chars[i]));
-    }
-  }
+  const units = [...word].map(charUnit);
   return `^[^A-Za-z0-9_]*${units.join(JOINERS)}${JOINERS}(?:[ _-]|${NON_ASCII}|$)`;
 }
 
@@ -204,12 +203,12 @@ export function parseGuestFindBody(raw: unknown): ParsedGuestFind {
     if (typeof b.spsEventId !== "string" || !UUID.test(b.spsEventId)) return bad("spsEventId must be a uuid.");
     spsEventId = b.spsEventId.toLowerCase();
     // A date only narrows a query; with an event id it is checked, then unused.
-    if (b.date !== undefined && (typeof b.date !== "string" || dayNumber(b.date) === null || b.date.length !== 10)) {
+    if (given(b.date) && (typeof b.date !== "string" || dayNumber(b.date) === null || b.date.length !== 10)) {
       return bad("date must be a calendar date written YYYY-MM-DD.");
     }
   } else {
     // The query is read exactly as event-search reads it.
-    const parsed = parseEventSearchBody({ query: b.query, date: b.date });
+    const parsed = parseEventSearchBody({ query: b.query, date: given(b.date) ? b.date : undefined });
     if (!parsed.ok) {
       return parsed.code === "too_broad"
         ? { ok: false, error: parsed.error, code: "too_broad" }
@@ -288,17 +287,16 @@ async function readCandidates(
 ): Promise<{ rows: CandidateRow[]; tooBroad: boolean }> {
   let rows: CandidateRow[];
   if (input.spsEventId) {
-    // Filtered on the key itself; one more than the cap is enough to know.
-    const { data, error } = await db
-      .from("events")
-      .select("id, name, slug, event_date, settings, created_at")
-      .eq("user_id", ownerId)
-      .eq("settings->>spsEventId", input.spsEventId)
-      .order("created_at", { ascending: true })
-      .order("id", { ascending: true })
-      .limit(GUEST_FIND_MAX_EVENTS + 1);
-    if (error) throw error;
-    rows = ((data ?? []) as CandidateRow[]).filter(
+    // Filtered on the key itself, every row read (paged), THEN filtered and
+    // counted: a limit before the filter could drop a real candidate.
+    const data = (await readAllRows(() =>
+      db
+        .from("events")
+        .select("id, name, slug, event_date, settings")
+        .eq("user_id", ownerId)
+        .eq("settings->>spsEventId", input.spsEventId!)
+    )) as CandidateRow[];
+    rows = data.filter(
       (e) =>
         e.slug !== WEBSITE_EVENT_SLUG &&
         readSpsEventId((e.settings ?? {}) as Record<string, unknown>) === input.spsEventId
@@ -391,7 +389,24 @@ export async function resolveGuestFind(
   const holding = candidates.filter((e) => (photos.get(e.id) ?? []).length > 0);
   audit.withPhotos = holding.length;
 
-  // ── 3. exactly one event holds the name: that guest's share ──
+  // ── 3. every candidate's open gallery (never created), read once ──
+  let galleries: Map<string, GuestShareResponse["gallery"]> | null = null;
+  const readGalleries = async () => {
+    if (galleries) return;
+    const pairs = await Promise.all(
+      candidates.map(async (e) => {
+        const sharing = eventSharing(e.settings);
+        // The owner closed sharing for this event: no link goes out, as in guest-share.
+        const gallery = isPast(sharing.expiresAt, now)
+          ? null
+          : await findOpenGallery(db, e.id, sharing, opts, now);
+        return [e.id, gallery] as const;
+      })
+    );
+    galleries = new Map(pairs);
+  };
+
+  // ── 4. exactly one event holds the name: that guest's share ──
   let status: GuestFindStatus = holding.length === 0 ? "none" : holding.length > 1 ? "ambiguous" : "ok";
   let share: GuestShareResponse["share"] = null;
   if (holding.length === 1) {
@@ -408,7 +423,8 @@ export async function resolveGuestFind(
         shownCount: mine.filter((p) => p.displayable).length,
         guestKey: input.guestKey,
       },
-      { slugSecret: opts.slugSecret, baseUrl: opts.baseUrl, now }
+      // Galleries are read before the share is written, as in guest-share.
+      { slugSecret: opts.slugSecret, baseUrl: opts.baseUrl, now, beforeWrite: readGalleries }
     );
     audit.shareId = result.shareId;
     audit.created = result.created;
@@ -420,22 +436,16 @@ export async function resolveGuestFind(
     share = result.status === "ok" ? result.share : null;
   }
 
-  // ── 4. every candidate, with its open gallery (never created) ──
-  const events = await Promise.all(
-    candidates.map(async (e): Promise<GuestFindEvent> => {
-      const sharing = eventSharing(e.settings);
-      // The owner closed sharing for this event: no link goes out, as in guest-share.
-      const gallery = isPast(sharing.expiresAt, now)
-        ? null
-        : await findOpenGallery(db, e.id, sharing, opts, now);
-      return {
-        id: e.id,
-        name: e.name ?? "",
-        eventDate: e.event_date ?? null,
-        spsEventId: readSpsEventId((e.settings ?? {}) as Record<string, unknown>),
-        photoCount: (photos.get(e.id) ?? []).length,
-        gallery,
-      };
+  // ── 5. every candidate, with its photo count and gallery ──
+  await readGalleries();
+  const events = candidates.map(
+    (e): GuestFindEvent => ({
+      id: e.id,
+      name: e.name ?? "",
+      eventDate: e.event_date ?? null,
+      spsEventId: readSpsEventId((e.settings ?? {}) as Record<string, unknown>),
+      photoCount: (photos.get(e.id) ?? []).length,
+      gallery: galleries!.get(e.id) ?? null,
     })
   );
 

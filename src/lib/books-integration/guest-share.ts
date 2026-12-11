@@ -379,6 +379,9 @@ export async function resolveGuestShare(
   audit.unmatched = input.spsImageIds.filter((id) => !bySpsId.has(id)).length;
 
   // ── 3. one selection share per (event, guest): the shared rules ──
+  // ── 4. the event's main gallery, when one is already open (never created),
+  //       read before any write and only once the share and event are open ──
+  let gallery: GuestShareResponse["gallery"] = null;
   const result = await upsertGuestSelectionShare(
     db,
     {
@@ -389,7 +392,14 @@ export async function resolveGuestShare(
       shownCount: imageIds.filter((id) => displayable.has(id)).length,
       guestKey: input.guestKey,
     },
-    { slugSecret: opts.slugSecret, baseUrl: opts.baseUrl, now }
+    {
+      slugSecret: opts.slugSecret,
+      baseUrl: opts.baseUrl,
+      now,
+      beforeWrite: async () => {
+        gallery = await findOpenGallery(db, event.id, sharing, opts, now);
+      },
+    }
   );
   audit.shareId = result.shareId;
   audit.created = result.created;
@@ -402,12 +412,7 @@ export async function resolveGuestShare(
     throw new Error("Books guest share: more photos than a guest share holds");
   }
 
-  // ── 4. the event's main gallery, when one is already open (never created) ──
-  // Not for an event whose sharing the owner closed.
-  const gallery =
-    result.status === "sharing_expired"
-      ? null
-      : await findOpenGallery(db, event.id, sharing, opts, now);
+  // Null for an event whose sharing the owner closed (never read).
   return {
     body: { status: result.status, event: eventOut, share: result.share, gallery, unmatchedCount: audit.unmatched },
     audit,
@@ -460,7 +465,14 @@ export interface GuestSelectionResult {
 export async function upsertGuestSelectionShare(
   db: BooksDb,
   input: GuestSelectionInput,
-  opts: Pick<GuestShareOptions, "slugSecret" | "baseUrl" | "now">
+  opts: Pick<GuestShareOptions, "slugSecret" | "baseUrl" | "now"> & {
+    /**
+     * Reads the caller needs for its answer, run once the share is known to
+     * be usable and the event open, BEFORE anything is written: a failed read
+     * then leaves no share behind whose `share_created` activity is lost.
+     */
+    beforeWrite?: () => Promise<void>;
+  }
 ): Promise<GuestSelectionResult> {
   const now = opts.now ?? new Date();
   const { eventId, sharing, imageIds } = input;
@@ -514,6 +526,8 @@ export async function upsertGuestSelectionShare(
   // is left exactly as it is (no write), like every other share of an event
   // whose expiry moved.
   if (isPast(sharing.expiresAt, now)) return result("sharing_expired");
+
+  await opts.beforeWrite?.();
 
   if (imageIds.length === 0) return result("no_photos_matched");
   // The gallery readers put a selection's whole id list into one URL.

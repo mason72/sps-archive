@@ -1032,17 +1032,25 @@ regex (`~`, PostgREST `match`) on the name's first word, `firstWordPattern`,
 which is a superset of the exact rule in every encoding: an ASCII letter may be
 any one non-ASCII character in the file (the file carries an accent the request
 lacks), anything but ASCII letters, digits, `_`, space and hyphen may sit
-between letters (a decomposed accent, an apostrophe), ss/ae/oe/th may be one
-character (ß æ œ þ). Only the name's letters and digits reach the pattern, each
+between letters (a decomposed accent, an apostrophe), and right after a
+non-ASCII character a letter may be absent, because one character can fold
+into several (ß ss, æ ae, ﬁ fi, Ĳ ij, a Hangul syllable into its jamo; a
+review found Korean names silently answered `none` without this, 2026-12-11).
+That last branch is a lookbehind, `(?<=[^ -~])`, which Postgres AREs support.
+A property test checks regex ⊇ exact over many scripts and every Unicode
+normal form. Only the name's letters and digits reach the pattern, each
 as a fixed class, so the request cannot change its shape. A plain `ilike` on the
 first word could not do this: `jose%` never matches a composed "José".
 Measured 2026-12-11 (read-only) on event `b1156bf2`: the regex returned exactly
-the 19 "Mandi Goyn" photos of 755, the same 19 an `ilike 'Mandi Goyn\_%'`
+the 19 "Mandi Goyn" photos of 755 (re-measured with the lookbehind form), the same 19 an `ilike 'Mandi Goyn\_%'`
 finds, and an invalid regex comes back as error 2201B, not as zero rows.
 
 **One share minting.** `upsertGuestSelectionShare` (in `guest-share.ts`) owns
 every rule about the guest's share: the derived slug, posture, no PIN,
-`link_disabled` / `sharing_expired`, the 200 cap, narrowing child links.
+`link_disabled` / `sharing_expired`, the 200 cap, narrowing child links. Its
+`beforeWrite` hook runs the caller's gallery reads after the refusal checks and
+before any write (guest-share's original order), so a failed read never leaves
+a new share whose `share_created` activity is lost.
 guest-share calls it after mapping SPS ids to image ids; guest-find calls it
 with the matched image ids. The same `guestKey` at the same event is therefore
 ONE link whichever route Books used, and a later call from either brings it to
