@@ -8,8 +8,8 @@ import {
   nextStatus,
   statusFromEventType,
   undeliveredDetail,
-  verifyResendSignature,
 } from "@/lib/email/deliveries";
+import { verifyResendSignature } from "@/lib/email/resend-signature";
 import { sendBounceAlert } from "@/lib/email/bounce-alert";
 
 export const runtime = "nodejs";

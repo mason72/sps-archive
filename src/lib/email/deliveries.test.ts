@@ -6,8 +6,8 @@ import {
   nextStatus,
   statusFromEventType,
   undeliveredDetail,
-  verifyResendSignature,
 } from "./deliveries";
+import { verifyResendSignature } from "./resend-signature";
 
 const ROW = "0b6f6a3e-7d1c-4c3a-9a51-2f6b8f0d1e22";
 

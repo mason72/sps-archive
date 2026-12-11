@@ -1,12 +1,12 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
-
 /**
  * Delivery status for gallery emails (migration 108, 2026-12-11).
  *
  * A gallery email goes out as one Resend email per recipient. Each carries the
  * tag `pt_delivery=<email_send_recipients.id>`, and the Resend webhook
  * (/api/webhooks/resend) moves that row's status forward. This file holds the
- * pure rules both routes and the history UI share.
+ * pure rules both routes and the history UI share. No Node imports: the
+ * history UI bundles this file for the browser (the signature check lives in
+ * resend-signature.ts, server only).
  */
 
 export const DELIVERY_STATUSES = [
@@ -114,45 +114,6 @@ export function undeliveredDetail(data: unknown): string | null {
     d.bounce?.message ?? d.failed?.reason ?? d.suppressed?.message ?? d.bounce?.subType ?? d.suppressed?.type;
   if (typeof raw !== "string" || !raw.trim()) return null;
   return raw.trim().slice(0, 300);
-}
-
-/** How long a signed webhook stays acceptable, either side of now (replay guard). */
-const SIGNATURE_TOLERANCE_S = 5 * 60;
-
-/**
- * Verify a Resend webhook. Resend signs with Svix: HMAC-SHA256 over
- * `${svix-id}.${svix-timestamp}.${raw body}`, keyed with the base64 part of
- * the `whsec_` secret; the header lists one or more `v1,<base64>` signatures
- * separated by spaces (several during a secret rotation). Hand-written rather
- * than a dependency: it is twenty lines, and the tests below pin it against a
- * signature computed independently.
- */
-export function verifyResendSignature(input: {
-  secret: string;
-  id: string | null;
-  timestamp: string | null;
-  signature: string | null;
-  body: string;
-  nowMs?: number;
-}): boolean {
-  const { secret, id, timestamp, signature, body } = input;
-  if (!secret || !id || !timestamp || !signature) return false;
-  const ts = Number(timestamp);
-  if (!Number.isInteger(ts)) return false;
-  const now = Math.floor((input.nowMs ?? Date.now()) / 1000);
-  if (Math.abs(now - ts) > SIGNATURE_TOLERANCE_S) return false;
-
-  const key = Buffer.from(secret.startsWith("whsec_") ? secret.slice(6) : secret, "base64");
-  if (key.length === 0) return false;
-  const expected = createHmac("sha256", key).update(`${id}.${timestamp}.${body}`).digest();
-
-  for (const part of signature.split(" ")) {
-    const [version, sig] = part.split(",");
-    if (version !== "v1" || !sig) continue;
-    const given = Buffer.from(sig, "base64");
-    if (given.length === expected.length && timingSafeEqual(given, expected)) return true;
-  }
-  return false;
 }
 
 /** Plain-English label for the history UI. */
