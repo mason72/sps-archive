@@ -463,8 +463,6 @@ export async function POST(request: NextRequest) {
           headers: {
             Authorization: `Bearer ${resendKey}`,
             "Content-Type": "application/json",
-            // Same send, same key: a retried call cannot mail clients twice.
-            "Idempotency-Key": `gallery-send-${send.id}`,
           },
           body: JSON.stringify([
             ...deliveries.map((d) => ({

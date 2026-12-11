@@ -111,7 +111,6 @@ describe("POST /api/emails/send: per-recipient delivery", () => {
     expect(batch.map((e) => e.to)).toEqual([["a@x.test"], ["b@x.test"], ["me@studio.test"]]);
     expect(batch.every((e) => e.bcc === undefined)).toBe(true);
     expect(batch[2].tags).toBeUndefined();
-    expect((init.headers as Record<string, string>)["Idempotency-Key"]).toMatch(/^gallery-send-/);
 
     const rows = h.db!.tables.email_send_recipients;
     expect(rows).toHaveLength(2);

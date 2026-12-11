@@ -341,10 +341,15 @@ function ShareComposePage() {
         void history.reload();
         throw new Error("The email service refused this email, so nobody got it. Try again.");
       }
-      if (sendStatus === "unknown") {
-        void history.reload();
+      // Only a clear "sent" (or a local preview) is success; an answer we
+      // cannot read is treated like a timeout, never as "Email sent".
+      if (sendStatus !== "sent" && sendStatus !== "preview") {
         toast.warning("Couldn't confirm the send. Check the Sent list before sending again.");
-        document.getElementById("sent")?.scrollIntoView({ block: "start", behavior: "smooth" });
+        // The list may not exist yet (a first send), so wait for it to render.
+        await history.reload();
+        requestAnimationFrame(() =>
+          document.getElementById("sent")?.scrollIntoView({ block: "start", behavior: "smooth" })
+        );
         return;
       }
       toast.success(`Email sent to ${recipientList.length} recipient${recipientList.length > 1 ? "s" : ""}`);
