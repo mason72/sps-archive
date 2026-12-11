@@ -856,8 +856,9 @@ TDP Books (the studio's proposal and inbox app, repo `~/Projects/TDP/tdp-books`)
 hears from guests who want the photos taken of them at an event. Books works
 out which SimplePhotoShare event the guest was at and which SPS photos are
 theirs, then asks Pixeltrunk for a link to exactly those photos and emails it.
-Code: `src/lib/books-integration/`, route
-`src/app/api/integrations/books/guest-share/`. No migration.
+Code: `src/lib/books-integration/`, routes
+`src/app/api/integrations/books/guest-share/`, `.../event-search/` and
+`.../guest-find/`. No migration.
 
 **Auth.** Header `X-Books-Key`, compared in constant time with
 `BOOKS_INTEGRATION_KEY` (`requireBooksKey()`, the Scout gate's shape with its
@@ -982,6 +983,72 @@ so the button does not show. Semantic search stays, narrowed to the share. On ev
 share of hand-picked photos, selfie search reports `matchedPerson` only when
 the match is inside the share. The response's `gallery` link is the whole
 event; Books decides whether to send it.
+
+**`POST /api/integrations/books/guest-find`** (2026-12-11)
+
+For when SimplePhotoShare has deleted the event, and its guest list with it,
+after retention: Books knows the guest's NAME and roughly which event, not
+their SPS photo ids. Pixeltrunk keeps every photo's `images.original_filename`,
+and booth photos are named `First Last_YY-MM-DD_Client_NNN.jpg`. Headshot
+events are 95%+ named this way; party and event-coverage galleries are not, and
+simply answer `none`. Same gate as guest-share (key, then slug secret).
+
+Body: `{name (2 to 120), spsEventId?: uuid, query? (2 to 200), date?:
+"YYYY-MM-DD", guestKey, label?}`. Exactly one of `spsEventId` and `query`;
+`date` only narrows a query. A bad body is a 400 `{error, code:
+"bad_request"}`. A query with no significant word left (event-search's filler
+list), or more than 12 candidate events, is a 400 `{error, code: "too_broad"}`.
+
+Candidate events: `spsEventId` means the studio's events whose
+`settings.spsEventId` is that id; `query` means exactly the events event-search
+matches (`matchStudioEvents`: every significant word, the 7-day date window).
+
+200: `{status, events, share}`. `events` lists EVERY candidate, newest first,
+as `{id, name, eventDate, spsEventId, photoCount, gallery}` (gallery as in
+guest-share: the newest open `full` share, null when none or when the event's
+sharing has expired), so Books can fall back to an event gallery. `share` is
+`{url, imageCount, passwordProtected, expiresAt}` or null.
+
+| `status` | Meaning |
+| --- | --- |
+| `ok` | Exactly one candidate holds the name (at most 200 photos): that guest's share. |
+| `none` | No candidate holds the name. Also `events: []` when there is no candidate at all. |
+| `ambiguous` | Two or more candidates hold the name. Nothing is minted. |
+| `too_many_photos` | The one event holds more than 200 photos with the name. Nothing is minted. |
+| `sharing_expired` | As guest-share, for that event. |
+
+409 `{status: "link_disabled"}` exactly as guest-share.
+
+**How the name matches.** The filename's name part is the text before its first
+`_`. Both it and the requested name are cut into words on whitespace and
+hyphens (any dash), and each word is folded: NFKD, then `foldName` (accents off,
+and ø ł ß æ œ þ to plain letters, the People index's fold), lower case, every
+character that is not a letter or digit dropped. The word lists must be equal,
+in order: "Mandi Goyn" matches neither "Mandi" nor "Mandi Goynes". Cover uploads
+never count. Photos are shared in booth order (`_322` before `_1000`).
+
+**The database only narrows.** Each event is read in pages with a Postgres
+regex (`~`, PostgREST `match`) on the name's first word, `firstWordPattern`,
+which is a superset of the exact rule in every encoding: an ASCII letter may be
+any one non-ASCII character in the file (the file carries an accent the request
+lacks), anything but ASCII letters, digits, `_`, space and hyphen may sit
+between letters (a decomposed accent, an apostrophe), ss/ae/oe/th may be one
+character (ß æ œ þ). Only the name's letters and digits reach the pattern, each
+as a fixed class, so the request cannot change its shape. A plain `ilike` on the
+first word could not do this: `jose%` never matches a composed "José".
+Measured 2026-12-11 (read-only) on event `b1156bf2`: the regex returned exactly
+the 19 "Mandi Goyn" photos of 755, the same 19 an `ilike 'Mandi Goyn\_%'`
+finds, and an invalid regex comes back as error 2201B, not as zero rows.
+
+**One share minting.** `upsertGuestSelectionShare` (in `guest-share.ts`) owns
+every rule about the guest's share: the derived slug, posture, no PIN,
+`link_disabled` / `sharing_expired`, the 200 cap, narrowing child links.
+guest-share calls it after mapping SPS ids to image ids; guest-find calls it
+with the matched image ids. The same `guestKey` at the same event is therefore
+ONE link whichever route Books used, and a later call from either brings it to
+that call's photo set. Logged: status, counts and ids only (never the name, the
+query, a slug, the guest key or the label); a new share writes the same
+`share_created` activity row as guest-share.
 
 ---
 
