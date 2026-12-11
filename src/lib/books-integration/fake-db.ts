@@ -1,8 +1,9 @@
 /**
  * A small in-memory stand-in for the PostgREST client, for the Books
- * integration's tests only. It supports exactly the calls guest-share.ts and
- * event-search.ts make (select / insert / update with eq, in, order, limit,
- * range, single, maybeSingle, and `eq("settings->>key", …)`), plus the unique
+ * integration's tests only. It supports exactly the calls guest-share.ts,
+ * event-search.ts and guest-find.ts make (select / insert / update with eq,
+ * in, order, limit, range, single, maybeSingle, `eq("settings->>key", …)`, and
+ * `filter(col, "match", regex)`, Postgres's case-sensitive `~`), plus the unique
  * index on `shares.slug` (23505) and an update that matches no row. Like
  * PostgREST, a select answers at most `maxRows` rows (1,000) with no error,
  * whatever limit or range it was given. Not imported by any route.
@@ -72,6 +73,13 @@ class Builder implements PromiseLike<Result> {
   }
   in(col: string, vals: unknown[]) {
     this.preds.push((r) => vals.includes(r[col]));
+    return this;
+  }
+  /** Only "match" (`~`): a NULL never matches, like Postgres. */
+  filter(col: string, op: string, val: string) {
+    if (op !== "match") throw new Error(`FakeBooksDb: filter operator ${op} is not supported`);
+    const re = new RegExp(val, "u");
+    this.preds.push((r) => typeof r[col] === "string" && re.test(r[col]));
     return this;
   }
   order(col: string, opts?: { ascending?: boolean }) {
