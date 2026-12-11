@@ -106,7 +106,7 @@ const DAY_MS = 86_400_000;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** "YYYY-MM-DD" (or a timestamp that starts with one) as a UTC day number; null when it is not a real date. */
-function dayNumber(value: string | null | undefined): number | null {
+export function dayNumber(value: string | null | undefined): number | null {
   const m = DATE.exec((value ?? "").slice(0, 10));
   if (!m) return null;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
@@ -183,7 +183,7 @@ export interface EventSearchOutcome {
 
 export type EventSearchOptions = Pick<GuestShareOptions, "baseUrl" | "selfieSearch" | "now">;
 
-interface EventRow {
+export interface EventRow {
   id: string;
   name: string | null;
   slug: string | null;
@@ -191,7 +191,7 @@ interface EventRow {
 }
 
 /** Newest first; an event with no date goes last. Name, then id, settle a tie. */
-function newestFirst(a: EventRow, b: EventRow): number {
+export function newestFirst(a: EventRow, b: EventRow): number {
   const [da, db] = [dayNumber(a.event_date), dayNumber(b.event_date)];
   if (da !== db) {
     if (da === null) return 1;
@@ -201,14 +201,16 @@ function newestFirst(a: EventRow, b: EventRow): number {
   return (a.name ?? "").localeCompare(b.name ?? "") || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
-export async function searchStudioEvents(
+/**
+ * The studio events a query names, unsorted and uncut: steps 1 to 3 of the
+ * search. Guest-find reads its candidate events through this too, so "the
+ * event the guest named" means the same thing in both routes.
+ */
+export async function matchStudioEvents(
   db: BooksDb,
-  input: EventSearchInput,
-  opts: EventSearchOptions
-): Promise<EventSearchOutcome> {
-  const now = opts.now ?? new Date();
-  const ownerId = await loadStudioOwnerId(db);
-
+  ownerId: string,
+  input: EventSearchInput
+): Promise<EventRow[]> {
   // ── 1. every event of the studio account, in pages ordered on `id` ──
   // Names only: `settings` is read later, for the few events that are returned.
   const events = (await readAllRows(() =>
@@ -229,7 +231,18 @@ export async function searchStudioEvents(
     });
     if (near.length > 0) matched = near;
   }
+  return matched;
+}
 
+export async function searchStudioEvents(
+  db: BooksDb,
+  input: EventSearchInput,
+  opts: EventSearchOptions
+): Promise<EventSearchOutcome> {
+  const now = opts.now ?? new Date();
+  const ownerId = await loadStudioOwnerId(db);
+
+  const matched = await matchStudioEvents(db, ownerId, input);
   const total = matched.length;
   const top = [...matched].sort(newestFirst).slice(0, EVENT_SEARCH_MAX_MATCHES);
 

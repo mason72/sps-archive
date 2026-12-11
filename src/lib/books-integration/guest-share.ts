@@ -68,8 +68,8 @@ export class BooksIntegrationError extends Error {
 export const MAX_GUEST_SHARE_IMAGES = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Hash-shaped: hex, base64 or base64url, with an optional "sha256:" style prefix. No "@", no spaces. */
-const GUEST_KEY = /^[A-Za-z0-9_\-+/=.:]{16,128}$/;
-const LABEL_MAX = 80;
+export const GUEST_KEY = /^[A-Za-z0-9_\-+/=.:]{16,128}$/;
+export const LABEL_MAX = 80;
 
 export interface GuestShareInput {
   spsEventId: string;
@@ -347,10 +347,7 @@ export async function resolveGuestShare(
   if (!event) return { body: { status: "event_not_on_pixeltrunk" }, audit };
   audit.eventId = event.id;
 
-  const sharing: SharingSettings = {
-    ...DEFAULT_SHARING_SETTINGS,
-    ...(((event.settings ?? {}) as { sharing?: Partial<SharingSettings> }).sharing ?? {}),
-  };
+  const sharing = eventSharing(event.settings);
   const eventOut = { id: event.id, name: event.name, eventDate: event.event_date ?? null };
 
   // ── 2. SPS photo ids → Pixeltrunk image ids, inside this event only ──
@@ -379,27 +376,120 @@ export async function resolveGuestShare(
     ),
   ];
   audit.matched = imageIds.length;
-  // What the guest will see when they open the link, not what the share holds.
-  const shownCount = imageIds.filter((id) => displayable.has(id)).length;
   audit.unmatched = input.spsImageIds.filter((id) => !bySpsId.has(id)).length;
 
-  // ── 3. one selection share per (event, guest) ──
+  // ── 3. one selection share per (event, guest): the shared rules ──
+  // ── 4. the event's main gallery, when one is already open (never created),
+  //       read before any write and only once the share and event are open ──
   let gallery: GuestShareResponse["gallery"] = null;
-  const done = (
-    status: GuestShareStatus,
-    share: GuestShareResponse["share"]
-  ): GuestShareOutcome => ({
-    body: { status, event: eventOut, share, gallery, unmatchedCount: audit.unmatched },
+  const result = await upsertGuestSelectionShare(
+    db,
+    {
+      eventId: event.id,
+      sharing,
+      imageIds,
+      // What the guest will see when they open the link, not what the share holds.
+      shownCount: imageIds.filter((id) => displayable.has(id)).length,
+      guestKey: input.guestKey,
+    },
+    {
+      slugSecret: opts.slugSecret,
+      baseUrl: opts.baseUrl,
+      now,
+      beforeWrite: async () => {
+        gallery = await findOpenGallery(db, event.id, sharing, opts, now);
+      },
+    }
+  );
+  audit.shareId = result.shareId;
+  audit.created = result.created;
+  audit.updated = result.updated;
+
+  // Switched off, expired or gone: nothing about the event goes back either.
+  if (result.status === "link_disabled") return { body: { status: "link_disabled" }, audit };
+  if (result.status === "too_many_photos") {
+    // Not reachable: the body holds at most MAX_GUEST_SHARE_IMAGES ids.
+    throw new Error("Books guest share: more photos than a guest share holds");
+  }
+
+  // Null for an event whose sharing the owner closed (never read).
+  return {
+    body: { status: result.status, event: eventOut, share: result.share, gallery, unmatchedCount: audit.unmatched },
     audit,
-  });
+  };
+}
+
+/** The event's sharing posture: `settings.sharing` over the defaults. */
+export function eventSharing(settings: unknown): SharingSettings {
+  return {
+    ...DEFAULT_SHARING_SETTINGS,
+    ...(((settings ?? {}) as { sharing?: Partial<SharingSettings> }).sharing ?? {}),
+  };
+}
+
+// ── the guest's selection share (shared by guest-share and guest-find) ──────
+
+export interface GuestSelectionInput {
+  /** A studio event the caller has already scoped to the owner. */
+  eventId: string;
+  /** The event's posture (`eventSharing`). */
+  sharing: SharingSettings;
+  /** Pixeltrunk image ids inside `eventId`, in the order wanted, each once. */
+  imageIds: string[];
+  /** How many of `imageIds` the gallery shows today (thumbnail made, not a cover upload). */
+  shownCount: number;
+  /** Books' opaque guest key. Never stored: only the slug derived from it is. */
+  guestKey: string;
+}
+
+export interface GuestSelectionResult {
+  status: "ok" | "no_photos_matched" | "sharing_expired" | "link_disabled" | "too_many_photos";
+  /** Set only when `status` is "ok". */
+  share: NonNullable<GuestShareResponse["share"]> | null;
+  shareId: string | null;
+  created: boolean;
+  updated: boolean;
+}
+
+/**
+ * Make, or bring up to date, THE selection share for one guest at one event,
+ * from Pixeltrunk image ids. Every rule in this file's header that is about
+ * the share itself lives here, so both Books routes mint the same way.
+ *
+ * Answers, in this order: `link_disabled` (this guest's share is switched off
+ * or past its own expiry: nothing is written), `sharing_expired` (the event's
+ * own expiry has passed: nothing is written, an existing share is left as it
+ * is), `no_photos_matched` (no ids: nothing is written), `too_many_photos`
+ * (more than MAX_GUEST_SHARE_IMAGES ids: nothing is written), then `ok`.
+ */
+export async function upsertGuestSelectionShare(
+  db: BooksDb,
+  input: GuestSelectionInput,
+  opts: Pick<GuestShareOptions, "slugSecret" | "baseUrl" | "now"> & {
+    /**
+     * Reads the caller needs for its answer, run once the share is known to
+     * be usable and the event open, BEFORE anything is written: a failed read
+     * then leaves no share behind whose `share_created` activity is lost.
+     */
+    beforeWrite?: () => Promise<void>;
+  }
+): Promise<GuestSelectionResult> {
+  const now = opts.now ?? new Date();
+  const { eventId, sharing, imageIds } = input;
+  let shareId: string | null = null;
+  let created = false;
+  let updated = false;
+  const result = (
+    status: GuestSelectionResult["status"],
+    share: GuestSelectionResult["share"] = null
+  ): GuestSelectionResult => ({ status, share, shareId, created, updated });
+
   const shareOut = (row: Pick<ShareRow, "slug" | "password_hash" | "expires_at">) => ({
     url: `${opts.baseUrl}/gallery/${row.slug}`,
-    imageCount: shownCount,
+    imageCount: input.shownCount,
     passwordProtected: !!row.password_hash,
     expiresAt: toIso(row.expires_at),
   });
-  // Switched off, expired or gone: nothing about the event goes back either.
-  const linkDisabled = (): GuestShareOutcome => ({ body: { status: "link_disabled" }, audit });
 
   const posture = {
     allow_download: sharing.allowDownload,
@@ -411,45 +501,43 @@ export async function resolveGuestShare(
     require_pin_individual: false,
   };
 
-  /** Is this row the guest's share, and is it still on? Null when it may be used. */
-  const refusal = (row: ShareRow): GuestShareOutcome | null => {
-    if (row.event_id !== event.id || row.share_type !== "selection") {
+  /** Is this row the guest's share, and is it still on? True when it may be used. */
+  const usable = (row: ShareRow): boolean => {
+    if (row.event_id !== eventId || row.share_type !== "selection") {
       // Not reachable by construction (the event id is inside the HMAC). If it
       // ever happens, never hand this guest a link to something else.
       throw new Error("Books guest share: derived slug belongs to a different share");
     }
-    audit.shareId = row.id;
+    shareId = row.id;
     // Switched off by the owner, or past its own expiry: it stays that way, and
     // nothing is minted beside it. Checked before anything is written.
-    return !row.is_active || isPast(row.expires_at, now) ? linkDisabled() : null;
+    return row.is_active && !isPast(row.expires_at, now);
   };
 
-  const slug = guestShareSlug(opts.slugSecret, event.id, input.guestKey);
+  const slug = guestShareSlug(opts.slugSecret, eventId, input.guestKey);
   let existing = await readShare(db, slug);
 
   // These two answers come BEFORE "no photos matched", which carries the
   // event's main gallery link: a guest whose link the owner switched off, or
   // an event the owner has closed, must not get that instead.
-  if (existing) {
-    const refused = refusal(existing);
-    if (refused) return refused;
-  }
+  if (existing && !usable(existing)) return result("link_disabled");
   // The event's own expiry has passed: the owner closed sharing. A link minted
   // now would be dead on arrival; an existing one is not handed out again and
   // is left exactly as it is (no write), like every other share of an event
-  // whose expiry moved. No main gallery link either.
-  if (isPast(sharing.expiresAt, now)) return done("sharing_expired", null);
+  // whose expiry moved.
+  if (isPast(sharing.expiresAt, now)) return result("sharing_expired");
 
-  // ── 4. the event's main gallery, when one is already open (never created) ──
-  gallery = await findOpenGallery(db, event.id, sharing, opts, now);
+  await opts.beforeWrite?.();
 
-  if (imageIds.length === 0) return done("no_photos_matched", null);
+  if (imageIds.length === 0) return result("no_photos_matched");
+  // The gallery readers put a selection's whole id list into one URL.
+  if (imageIds.length > MAX_GUEST_SHARE_IMAGES) return result("too_many_photos");
 
   if (!existing) {
     const { data: minted, error: mintErr } = await db
       .from("shares")
       .insert({
-        event_id: event.id,
+        event_id: eventId,
         slug,
         share_type: "selection",
         image_ids: imageIds,
@@ -464,16 +552,15 @@ export async function resolveGuestShare(
       .single();
     if (!mintErr) {
       const row = minted as unknown as ShareRow;
-      audit.shareId = row.id;
-      audit.created = true;
-      return done("ok", shareOut(row));
+      shareId = row.id;
+      created = true;
+      return result("ok", shareOut(row));
     }
     // A concurrent request for the same guest won the slug: use its row.
     if (!isUniqueViolation(mintErr)) throw new BooksShareWriteError("insert", mintErr);
     existing = await readShare(db, slug);
     if (!existing) throw new BooksShareWriteError("insert", mintErr);
-    const refused = refusal(existing);
-    if (refused) return refused;
+    if (!usable(existing)) return result("link_disabled");
   }
 
   // Bring the share to the event's posture as it is NOW, the way the mint
@@ -509,8 +596,8 @@ export async function resolveGuestShare(
       .eq("is_active", true)
       .select("id");
     if (upErr) throw new BooksShareWriteError("update", upErr);
-    if (!written || written.length === 0) return linkDisabled();
-    audit.updated = true;
+    if (!written || written.length === 0) return result("link_disabled");
+    updated = true;
     current = {
       slug: existing.slug,
       password_hash:
@@ -524,7 +611,7 @@ export async function resolveGuestShare(
   // a narrowing that failed half way is finished by the next call.
   await narrowChildShares(db, existing.id, imageIds);
 
-  return done("ok", shareOut(current));
+  return result("ok", shareOut(current));
 }
 
 /**
