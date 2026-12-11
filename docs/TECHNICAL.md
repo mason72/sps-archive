@@ -405,7 +405,7 @@ lightbox order pass the view. Known gap: a booth section with two or three camer
 prefixes still stacks into a few tiles; add a per-section override only if that bites.
 
 Email templates, analytics, stats, search, SPS, stacks, Inngest:
-- `/api/emails/send`, `/api/emails/templates`, `/api/templates`
+- `/api/emails/send`, `/api/emails/templates`, `/api/templates` (sending and delivery status: section 9d)
 - `/api/analytics/overview`, `/api/analytics/engagement`, `/api/stats`
 - **`/api/stats` is served from a per-account cache** (2026-11-24, migration 103, `src/lib/dashboard/stats.ts`). Counting live was 31 requests and ~2.5 s for the 1,473-gallery account, and the first thing to 500 when the database was busy; a cached read is ~0.07 s. Fresh (<5 min) rows are served; stale rows are served and recounted in `after()`; a gallery create, duplicate, delete, SPS import, Scout-road or website-gallery creation calls `invalidateDashboardStats`, which stores an EMPTY row so the next read recounts. Photos added by upload or import catch up within the 5-minute window. Two invariants, both found by review: **every `computed_at` comes from the database clock** (`dashboard_stats_clock()`, and `invalidate_dashboard_stats` stamps itself), because `store_dashboard_stats` orders writes by start time and two servers' clocks can differ enough to let a pre-delete recount beat the delete; and **an empty archive stores the empty marker, never skips the write**, since a skipped write leaves an older non-zero row standing forever. A new place that creates or deletes a user's gallery calls `invalidateDashboardStats` after its write succeeds.
 - `GET /api/search` — `q`, `eventId?`, `type?` (auto|semantic|filename|faces). Filename search is the `search_images_by_filename` RPC (migration 106, owner-scoped in the database, literal match; served by the `pg_trgm` GIN indexes of migration 107, so a substring that matches nothing returns in ~0.15 s instead of scanning 1.68 M rows); semantic is `search_images_by_embedding`. Never pass the caller's event list in `.in()` (lesson 219).
@@ -1060,6 +1060,47 @@ query, a slug, the guest key or the label); a new share writes the same
 
 ---
 
+## 9d. Sharing history and delivery status (built 2026-12-11)
+
+Mason asked to see who a gallery went to and when, "to confirm that I sent it to the right
+people". `email_sends` had recorded every gallery email since March (83 on 2026-12-11), but its
+`status` only meant "Resend accepted the call", and nothing showed it. Measured the same day on
+the shared Resend account: 2 of the last 100 emails bounced and 1 was suppressed, all three
+typos of a real address. A history that says "sent" would have said those were fine, so the
+feature is delivery status, not just a list.
+
+**Sending** (`POST /api/emails/send`): one email PER RECIPIENT through Resend's batch endpoint
+(one call, all-or-nothing). Clients no longer see each other's addresses. Order matters:
+1. insert `email_sends` with status `sending` (gallery status counts only `sent`);
+2. insert one `email_send_recipients` row per address (migration 108), status `sending`;
+3. send, each email tagged `pt_delivery=<row id>`; the photographer's BCC rides on the first only;
+4. record Resend's ids and move rows to `sent`, conditionally, so a webhook that already moved a
+   row is never undone. A refused batch marks rows `failed` with Resend's message. A timeout leaves
+   them `sending` (unknown), and the tagged webhook events settle them.
+Addresses are deduped case-insensitively, keeping the first spelling.
+
+**Webhook** (`POST /api/webhooks/resend`, public in `proxy.ts`, Svix-signed with
+`RESEND_WEBHOOK_SECRET`; unset = 503 so Resend retries). The Resend account is shared with the
+other TDP apps, so an event counts only with our tag or a stored `resend_id`; anything else is a
+200 with no write (a non-2xx makes Resend retry for a day). Rules in `src/lib/email/deliveries.ts`:
+statuses only move forward (`nextStatus`), the first end state stands, and a bounced, suppressed or
+failed row CLAIMS `alerted_at` before emailing the owner once (`bounce-alert.ts`, link to
+`/events/<id>/share#sent`). The signature check is in `resend-signature.ts`, kept apart because
+`deliveries.ts` is bundled for the browser (a client import of `node:crypto` broke the bundle).
+
+**Reading**: `GET /api/events/[eventId]/emails` adds `deliveries` per send (sends before 108 get
+`status: "legacy"`, shown as plain "Sent"); `GET .../emails/[sendId]` returns the archived HTML,
+shown in a `sandbox=""` iframe. UI in `src/components/email/SentHistory.tsx`: the Share page's
+"Sent" list (`#sent`), the composer's "Already sent to … / … bounced" note (all accounts; Event
+Intel's suggestion chips are separate), and "Sent · N" in the editor nav (red when someone did not
+get it; "Sharing history" in the phone menu). Fixture: `/dev/sent-history`.
+
+**Known limits**: a link copied and pasted elsewhere is not in the history (its view count is);
+opens are not tracked; a "did you mean" fix for a bounced address is not built. The old
+`ActivitiesPanel` is unused (never mounted) and still reads the unchanged `recipients` field.
+
+---
+
 ## 10. Design System
 
 - **Fonts:** `font-brand` (Libre Baskerville — wordmark only), `font-editorial` (Playfair Display — headlines), `font-sans` (Inter — body).
@@ -1092,6 +1133,8 @@ STRIPE_WEBHOOK_SECRET=
 
 # Resend (email)
 RESEND_API_KEY=
+# Signing secret of the Resend webhook -> /api/webhooks/resend (section 9d). Unset = 503.
+RESEND_WEBHOOK_SECRET=
 
 # Modal AI — leave unset to keep AI dormant
 MODAL_API_URL=

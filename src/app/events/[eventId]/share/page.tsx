@@ -18,6 +18,7 @@ import { normalizeRecap, recapPassesFloor, shouldMailRecap, RECAP_FLOOR } from "
 import type { SpsRecap } from "@/lib/recap/types";
 import { RecapPanel, type RecapState } from "@/components/recap/RecapPanel";
 import { RecipientSuggestions } from "@/components/email/RecipientSuggestions";
+import { AlreadySentNote, SentHistory, useSendHistory } from "@/components/email/SentHistory";
 import { readSpsEventId } from "@/lib/sps-integration/event-link";
 import { toast } from "sonner";
 import {
@@ -64,6 +65,18 @@ function ShareComposePage() {
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [recipients, setRecipients] = useState("");
+
+  // Sharing history (2026-12-11): who this gallery went to and whether it arrived.
+  const history = useSendHistory(eventId);
+  const scrolledToSent = useRef(false);
+  useEffect(() => {
+    // Arriving from the editor's "Sent" link: the list renders after load,
+    // so the browser's own jump to #sent has already happened and missed.
+    if (scrolledToSent.current || !history.sends?.length) return;
+    if (window.location.hash !== "#sent") return;
+    scrolledToSent.current = true;
+    requestAnimationFrame(() => document.getElementById("sent")?.scrollIntoView({ block: "start" }));
+  }, [history.sends]);
   const [sendCopy, setSendCopy] = useState(true);
   // The event's gallery password, if one is set. Owner-only screen — showing
   // the real value is the point (this is the email he's about to send).
@@ -320,6 +333,25 @@ function ShareComposePage() {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         throw new Error(body?.error || "Failed to send email");
       }
+      // A 200 is not a send: read what the server says happened. This used
+      // to toast "Email sent" for a send Resend had refused.
+      const result = (await res.json().catch(() => null)) as { send?: { status?: string } } | null;
+      const sendStatus = result?.send?.status;
+      if (sendStatus === "failed") {
+        void history.reload();
+        throw new Error("The email service refused this email, so nobody got it. Try again.");
+      }
+      // Only a clear "sent" (or a local preview) is success; an answer we
+      // cannot read is treated like a timeout, never as "Email sent".
+      if (sendStatus !== "sent" && sendStatus !== "preview") {
+        toast.warning("Couldn't confirm the send. Check the Sent list before sending again.");
+        // The list may not exist yet (a first send), so wait for it to render.
+        await history.reload();
+        requestAnimationFrame(() =>
+          document.getElementById("sent")?.scrollIntoView({ block: "start", behavior: "smooth" })
+        );
+        return;
+      }
       toast.success(`Email sent to ${recipientList.length} recipient${recipientList.length > 1 ? "s" : ""}`);
       router.push(`/events/${eventId}`);
     } catch (err) {
@@ -343,6 +375,7 @@ function ShareComposePage() {
     guestList,
     includeRecap,
     router,
+    history,
   ]);
 
   if (!user) return null;
@@ -382,6 +415,8 @@ function ShareComposePage() {
           </div>
         ) : (
           <div className="reveal space-y-10">
+            {history.sends && <SentHistory eventId={eventId} sends={history.sends} />}
+
             {/* ─── Copy Link Section ─── */}
             <section>
               <div className="editorial-divider mb-6">
@@ -512,6 +547,7 @@ function ShareComposePage() {
                             setRecipients((prev) => (prev.trim() ? `${prev.trim().replace(/[,;]\s*$/, "")}, ${email}` : email))
                           }
                         />
+                        {history.sends && <AlreadySentNote recipients={recipients} sends={history.sends} />}
                       </div>
 
                       <div>

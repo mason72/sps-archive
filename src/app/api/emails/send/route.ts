@@ -10,7 +10,8 @@ import { resolveShareImageScope } from "@/lib/gallery/share-scope";
 import { hashToken, readGuestList } from "@/lib/guest-list/store";
 import { normalizeRecap, shouldMailRecap } from "@/lib/recap/normalize";
 import type { SpsRecap } from "@/lib/recap/types";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { DELIVERY_TAG } from "@/lib/email/deliveries";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -385,86 +386,183 @@ export async function POST(request: NextRequest) {
       recap: emailRecap,
     });
 
-    // Attempt to send via Resend if configured
-    let status = "sent";
+    // ── Send: one email per recipient (2026-12-11, migration 108) ──
+    // Each recipient gets their own copy, so clients no longer see each
+    // other's addresses, and each copy gets its own delivery status. The
+    // rows are written BEFORE the send and the send tags each email with its
+    // row id (DELIVERY_TAG), so the Resend webhook can find the row even when
+    // its event arrives before Resend's answer does, or when that answer is
+    // lost to a timeout. Resend's batch endpoint takes all of them in one call
+    // and accepts all or none (strict validation, its default).
     const resendKey = process.env.RESEND_API_KEY;
-
-    if (resendKey) {
-      try {
-        const res = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${resendKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            from: `${fromName} <${process.env.RESEND_FROM_EMAIL || "gallery@resend.dev"}>`,
-            to: recipients,
-            // BCC keeps the photographer's copy invisible to clients
-            ...(sendCopy && user!.email ? { bcc: [user!.email] } : {}),
-            subject,
-            html: renderedHtml,
-          }),
-        });
-
-        if (!res.ok) {
-          const err = await res.json();
-          console.error("Resend API error:", err);
-          void reportSystemError("emails.send", JSON.stringify(err), {
-            userId: user!.id,
-            eventId: ownedEventId ?? undefined,
-          });
-          status = "failed";
-        } else {
-          await recordUsage({
-            userId: user!.id,
-            eventId: ownedEventId,
-            kind: "email_send",
-            quantity: recipients.length,
-            unit: "emails",
-            metadata: { purpose: "gallery_email" },
-          });
-        }
-      } catch (err) {
-        console.error("Resend send failed:", err);
-        void reportSystemError("emails.send", err);
-        status = "failed";
-      }
-    } else {
-      // No email provider configured — preview only
-      status = "preview";
+    // Same address twice is one person; send once, spelled as first typed.
+    const firstSpelling = new Map<string, string>();
+    for (const r of (recipients as unknown[]).map((v) => String(v).trim()).filter(Boolean)) {
+      if (!firstSpelling.has(r.toLowerCase())) firstSpelling.set(r.toLowerCase(), r);
+    }
+    const uniqueRecipients = [...firstSpelling.values()];
+    if (uniqueRecipients.length === 0) {
+      return NextResponse.json({ error: "At least one recipient is required" }, { status: 400 });
     }
 
-    // Record the send
-    const { data: send, error } = await supabase
+    // The archived copy has the guest-list token stripped out. The whole
+    // point of storing only its SHA-256 is that the database never holds a
+    // working link to a client's PII; writing the rendered email verbatim
+    // would put one right back, in a table nobody thinks of as sensitive.
+    const archivedBody = guestListUrl
+      ? renderedHtml.split(encodeURIComponent(guestListToken)).join("[redacted-token]")
+      : renderedHtml;
+
+    // "sending" is never read as sent: gallery status counts only "sent"
+    // (events/status.ts). It stays "sending" when the outcome is unknown (a
+    // timeout, or this function dying mid-send) until the webhook hears about
+    // any of its emails and moves it to "sent".
+    const { data: send, error: sendInsertError } = await supabase
       .from("email_sends")
       .insert({
         user_id: user!.id,
         event_id: ownedEventId,
         template_id: ownedTemplateId,
-        recipients: JSON.stringify(recipients),
+        recipients: JSON.stringify(uniqueRecipients),
         subject,
-        // The archived copy has the guest-list token stripped out. The whole
-        // point of storing only its SHA-256 is that the database never holds a
-        // working link to a client's PII; writing the rendered email verbatim
-        // would put one right back, in a table nobody thinks of as sensitive.
-        body_html: guestListUrl
-          ? renderedHtml
-              .split(encodeURIComponent(guestListToken))
-              .join("[redacted-token]")
-          : renderedHtml,
-        status,
+        body_html: archivedBody,
+        status: resendKey ? "sending" : "preview",
       })
-      .select()
+      .select("id")
       .single();
+    if (sendInsertError || !send) throw sendInsertError ?? new Error("email_sends insert returned no row");
 
-    if (error) throw error;
+    // "unknown": the call timed out or dropped, so Resend may have sent it.
+    let status: "sent" | "failed" | "preview" | "unknown" = "preview";
+    if (resendKey) {
+      const now = new Date().toISOString();
+      const deliveries = uniqueRecipients.map((email) => ({
+        id: randomUUID(),
+        send_id: send.id,
+        user_id: user!.id,
+        email,
+        status: "sending",
+        status_at: now,
+      }));
+      const { error: deliveriesError } = await supabase.from("email_send_recipients").insert(deliveries);
+      if (deliveriesError) {
+        // Nothing has gone out yet. Refuse rather than send an email the
+        // history cannot show.
+        await supabase.from("email_sends").update({ status: "failed" }).eq("id", send.id).eq("user_id", user!.id);
+        await reportSystemError("emails/send:deliveries-insert", deliveriesError, { userId: user!.id });
+        return NextResponse.json(
+          { error: "Couldn't record the send, so nothing was sent. Try again." },
+          { status: 503 }
+        );
+      }
+
+      const from = `${fromName} <${process.env.RESEND_FROM_EMAIL || "gallery@resend.dev"}>`;
+      try {
+        const res = await fetch("https://api.resend.com/emails/batch", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify([
+            ...deliveries.map((d) => ({
+              from,
+              to: [d.email],
+              subject,
+              html: renderedHtml,
+              tags: [{ name: DELIVERY_TAG, value: d.id }],
+            })),
+            // The photographer's copy is its OWN email, LAST, and untagged.
+            // As a BCC on a client's email it shared that client's tag, so the
+            // owner's own bounce would have been reported as the client's
+            // (review, 2026-12-11). Last keeps the answer's ids aligned with
+            // `deliveries` by index.
+            ...(sendCopy && user!.email ? [{ from, to: [user!.email], subject, html: renderedHtml }] : []),
+          ]),
+          // fetch has no timeout of its own. Past this the outcome is
+          // unknown: the rows stay "sending" and the webhook settles them.
+          signal: AbortSignal.timeout(30_000),
+        });
+
+        if (!res.ok) {
+          // Strict batch: Resend refused the whole call, so nobody got it.
+          const errBody = await res.text().catch(() => "");
+          let detail = `Resend answered ${res.status}`;
+          try {
+            const parsed = JSON.parse(errBody) as { message?: unknown };
+            if (typeof parsed.message === "string") detail = parsed.message.slice(0, 300);
+          } catch {
+            /* not JSON; keep the status line */
+          }
+          console.error("Resend API error:", res.status, errBody.slice(0, 500));
+          void reportSystemError("emails.send", `${res.status} ${errBody.slice(0, 500)}`, {
+            userId: user!.id,
+            eventId: ownedEventId ?? undefined,
+          });
+          await supabase
+            .from("email_send_recipients")
+            .update({ status: "failed", status_at: new Date().toISOString(), detail })
+            .eq("send_id", send.id)
+            .eq("status", "sending");
+          status = "failed";
+        } else {
+          const body = (await res.json().catch(() => null)) as { data?: { id?: unknown }[] } | null;
+          const ids = Array.isArray(body?.data) ? body!.data : [];
+          // The batch answer lists ids in the order sent. Each write is
+          // conditional, so it never undoes a status the webhook already moved.
+          await Promise.all(
+            deliveries.map(async (d, i) => {
+              const resendId = typeof ids[i]?.id === "string" ? (ids[i]!.id as string) : null;
+              if (resendId) {
+                await supabase.from("email_send_recipients").update({ resend_id: resendId }).eq("id", d.id);
+              }
+              await supabase
+                .from("email_send_recipients")
+                .update({ status: "sent", status_at: new Date().toISOString() })
+                .eq("id", d.id)
+                .eq("status", "sending");
+            })
+          );
+          status = "sent";
+          await recordUsage({
+            userId: user!.id,
+            eventId: ownedEventId,
+            kind: "email_send",
+            quantity: deliveries.length,
+            unit: "emails",
+            metadata: { purpose: "gallery_email" },
+          });
+        }
+      } catch (err) {
+        // A timeout or a dropped connection: Resend may or may not have sent.
+        // Calling it "failed" invited a resend and a duplicate in every
+        // client's inbox (review, 2026-12-11). The send and its rows stay
+        // "sending"; the tagged webhook events settle them, and the composer
+        // asks the photographer to check the Sent list before trying again.
+        console.error("Resend send failed:", err);
+        void reportSystemError("emails.send", err, { userId: user!.id, eventId: ownedEventId ?? undefined });
+        status = "unknown";
+      }
+
+      if (status !== "unknown") {
+        const { error: statusError } = await supabase
+          .from("email_sends")
+          .update({ status })
+          .eq("id", send.id)
+          .eq("user_id", user!.id)
+          .eq("status", "sending");
+        if (statusError) {
+          // The emails went (or didn't) regardless; only the summary row is stale.
+          void reportSystemError("emails/send:status-update", statusError, { userId: user!.id });
+        }
+      }
+    }
 
     return NextResponse.json({
       send: {
         id: send.id,
-        status: send.status,
-        recipients,
+        status,
+        recipients: uniqueRecipients,
         subject,
       },
       message:
@@ -472,7 +570,9 @@ export async function POST(request: NextRequest) {
           ? "Email recorded (no email provider configured — add RESEND_API_KEY to .env.local to send)"
           : status === "sent"
             ? "Email sent successfully"
-            : "Email send failed",
+            : status === "unknown"
+              ? "Couldn't confirm the send. Check the Sent list before sending again."
+              : "Email send failed",
     });
   } catch (error) {
     console.error("Send email error:", error);
