@@ -47,6 +47,7 @@ import { toast } from "sonner";
 import { normalizeRecap } from "@/lib/recap/normalize";
 import { readSpsEventId } from "@/lib/sps-integration/event-link";
 import { cn } from "@/lib/utils";
+import { useSendHistory, summarizeSends, formatSentAt } from "@/components/email/SentHistory";
 import { ChevronDown, FolderOpen, Palette, AlertTriangle, X, LayoutGrid, Rows3, Eye, EyeOff, ArrowUpDown, Check, CheckSquare, Image as ImageIcon, Heart, Lock, Crosshair, ExternalLink, Layers, Sparkles, Users, Dices, ClipboardList } from "lucide-react";
 import { PeopleView, PersonModal, type Person } from "@/components/events/PeopleView";
 import { IdentifyPersonPicker, type IdentifyTarget } from "@/components/events/IdentifyPersonPicker";
@@ -309,6 +310,14 @@ export default function EventPage({
   const [hasFullShare, setHasFullShare] = useState(false);
   /** Slug of the full share only; never a selection share. */
   const [fullShareSlug, setFullShareSlug] = useState<string | null>(null);
+  // Sharing history (2026-12-11): "Sent · N" beside Share, opening the list
+  // of who got this gallery and whether it arrived.
+  const sendHistory = useSendHistory(eventId);
+  const sentSummary = useMemo(
+    () => (sendHistory.sends?.length ? summarizeSends(sendHistory.sends) : null),
+    [sendHistory.sends]
+  );
+  const sentHref = `/events/${eventId}/share${fullShareSlug ? `?slug=${fullShareSlug}` : ""}#sent`;
   /**
    * The delivery recap, from the editor. A recap page is a share slug plus a
    * snapshot, so "Recap" opens it when both exist and "Build recap" fills in
@@ -2086,6 +2095,21 @@ export default function EventPage({
           )
         )}
 
+        {sentSummary && (
+          <Link
+            href={sentHref}
+            title={`Last sent ${sentSummary.last ? formatSentAt(sentSummary.last) : ""} · ${sentSummary.people} ${
+              sentSummary.people === 1 ? "person" : "people"
+            }${sentSummary.missed.size ? ` · ${sentSummary.missed.size} didn't arrive` : ""}`}
+            className={cn(
+              "editorial-link transition-colors duration-300",
+              sentSummary.missed.size ? "text-red-700 hover:text-red-800" : "text-stone-400 hover:text-stone-700"
+            )}
+          >
+            Sent · {sentSummary.people}
+          </Link>
+        )}
+
         </div>
 
         <OverflowMenu
@@ -2101,6 +2125,12 @@ export default function EventPage({
               ? [recapReady && fullShareSlug
                   ? { label: "Recap", href: `/recap/${fullShareSlug}` }
                   : { label: recapBusy ? "Building recap…" : "Build recap", onClick: handleRecap, disabled: recapBusy }]
+              : []),
+            ...(sentSummary
+              ? [{
+                  label: `Sharing history · ${sentSummary.people}${sentSummary.missed.size ? ` (${sentSummary.missed.size} didn't arrive)` : ""}`,
+                  href: sentHref,
+                }]
               : []),
           ]}
         />

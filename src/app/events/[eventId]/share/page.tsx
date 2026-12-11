@@ -18,6 +18,7 @@ import { normalizeRecap, recapPassesFloor, shouldMailRecap, RECAP_FLOOR } from "
 import type { SpsRecap } from "@/lib/recap/types";
 import { RecapPanel, type RecapState } from "@/components/recap/RecapPanel";
 import { RecipientSuggestions } from "@/components/email/RecipientSuggestions";
+import { AlreadySentNote, SentHistory, useSendHistory } from "@/components/email/SentHistory";
 import { readSpsEventId } from "@/lib/sps-integration/event-link";
 import { toast } from "sonner";
 import {
@@ -64,6 +65,18 @@ function ShareComposePage() {
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [recipients, setRecipients] = useState("");
+
+  // Sharing history (2026-12-11): who this gallery went to and whether it arrived.
+  const history = useSendHistory(eventId);
+  const scrolledToSent = useRef(false);
+  useEffect(() => {
+    // Arriving from the editor's "Sent" link: the list renders after load,
+    // so the browser's own jump to #sent has already happened and missed.
+    if (scrolledToSent.current || !history.sends?.length) return;
+    if (window.location.hash !== "#sent") return;
+    scrolledToSent.current = true;
+    requestAnimationFrame(() => document.getElementById("sent")?.scrollIntoView({ block: "start" }));
+  }, [history.sends]);
   const [sendCopy, setSendCopy] = useState(true);
   // The event's gallery password, if one is set. Owner-only screen — showing
   // the real value is the point (this is the email he's about to send).
@@ -382,6 +395,8 @@ function ShareComposePage() {
           </div>
         ) : (
           <div className="reveal space-y-10">
+            {history.sends && <SentHistory eventId={eventId} sends={history.sends} />}
+
             {/* ─── Copy Link Section ─── */}
             <section>
               <div className="editorial-divider mb-6">
@@ -512,6 +527,7 @@ function ShareComposePage() {
                             setRecipients((prev) => (prev.trim() ? `${prev.trim().replace(/[,;]\s*$/, "")}, ${email}` : email))
                           }
                         />
+                        {history.sends && <AlreadySentNote recipients={recipients} sends={history.sends} />}
                       </div>
 
                       <div>
