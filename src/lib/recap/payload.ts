@@ -250,13 +250,15 @@ export async function resolveRecap(
   } else {
     pool = await fetchMosaicPool(event.id, share.section_id ?? undefined);
   }
-  const leadRows = poolLeads(pool).slice(0, leadCount);
   // Guest page: each frame is what that photo's gallery shows guests (its
-  // overlay copy when one is live; held back when it has none yet).
-  const leadKeys = await guestThumbKeys(supabase, leadRows);
+  // overlay copy when one is live; held back when it has none yet). Look up
+  // a few spares, THEN cut, so held-back photos do not shrink the strip.
+  // Bounded at 3x the strip (36 ids), well inside one PostgREST URL.
+  const candidates = poolLeads(pool).slice(0, leadCount * 3);
+  const leadKeys = await guestThumbKeys(supabase, candidates);
+  const leadRows = candidates.filter((t) => leadKeys.get(t.id)).slice(0, leadCount);
   const leads: RecapLeadFrame[] = await Promise.all(
     leadRows
-      .filter((t) => leadKeys.get(t.id))
       .map(async (t) => ({
         id: t.id,
         url: await getPresignedDownloadUrl(leadKeys.get(t.id)!, 3600),

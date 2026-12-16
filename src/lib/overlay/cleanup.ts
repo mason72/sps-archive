@@ -5,15 +5,19 @@
  *
  * Run by the Inngest `overlay-cleanup` function, debounced an hour after the
  * last render, so a guest with the gallery open on the old look keeps working.
- * Three rules make it safe to run at any time:
+ * Rules that make it safe:
  *   1. A copy is kept when its photo's row (in THIS event) names its hash.
- *   2. A copy written in the last hour is kept whatever the rows say: the
- *      render job uploads a copy BEFORE it writes the hash on the row.
- *   3. A failed read of the rows throws, and nothing is deleted.
+ *   2. Copies of the CURRENT look are never deleted: the render job uploads a
+ *      copy BEFORE it writes the hash on the row.
+ *   3. A copy written in the last hour is kept whatever the rows say.
+ *   4. It never runs at the same time as a render (one Inngest lane), so the
+ *      rows it reads cannot be half-way through a render.
+ *   5. A failed read throws, and nothing is deleted.
  */
 import { createServiceClient } from "@/lib/supabase/server";
 import { deleteR2Keys, listObjectsPage } from "@/lib/r2/client";
 import { readAllRows } from "@/lib/supabase/paged";
+import { liveOverlay } from "./state";
 
 const KEY_RE = /^events\/([0-9a-f-]{36})\/branded\/([0-9a-f]{16})\/(full|lg|md)\/([0-9a-f-]{36})\.jpg$/i;
 export const CLEANUP_MIN_AGE_MS = 60 * 60 * 1000;
@@ -23,7 +27,8 @@ export function staleBrandedKeys(
   eventId: string,
   objects: { key: string; lastModified: Date | undefined }[],
   rowHashById: Map<string, string | null>,
-  now: number
+  now: number,
+  liveHash: string | null
 ): string[] {
   const out: string[] = [];
   for (const o of objects) {
@@ -31,6 +36,7 @@ export function staleBrandedKeys(
     // Anything not shaped like a branded copy of THIS event is left alone.
     if (!m || m[1].toLowerCase() !== eventId.toLowerCase()) continue;
     const [, , hash, , imageId] = m;
+    if (hash === liveHash) continue;
     if (!o.lastModified || now - o.lastModified.getTime() < CLEANUP_MIN_AGE_MS) continue;
     if (rowHashById.get(imageId.toLowerCase()) === hash) continue;
     out.push(o.key);
@@ -59,7 +65,13 @@ export async function cleanupBrandedCopies(eventId: string): Promise<{ listed: n
   );
   const rowHashById = new Map(rows.map((r) => [r.id.toLowerCase(), r.overlay_hash]));
 
-  const stale = staleBrandedKeys(eventId, objects, rowHashById, Date.now());
+  // Read AFTER the rows: the look in force now is never deleted, even if it
+  // changed (back) while this ran.
+  const { data: ev, error: evErr } = await db.from("events").select("settings").eq("id", eventId).maybeSingle();
+  if (evErr) throw evErr;
+  const liveHash = ev ? (liveOverlay(eventId, ev.settings)?.hash ?? null) : null;
+
+  const stale = staleBrandedKeys(eventId, objects, rowHashById, Date.now(), liveHash);
   const { deleted, failedKeys } = await deleteR2Keys(stale);
   return { listed: objects.length, deleted, failed: failedKeys.length };
 }

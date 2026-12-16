@@ -10,7 +10,7 @@
  * | live    | video                         | as it is: videos are not framed   |
  * | live    | has a branded copy (any hash) | that copy, the newest it has      |
  * | live    | no branded copy               | nothing yet ("withheld")          |
- * | live    | marked failed for this look   | nothing ("withheld")              |
+ * | live    | job gave up on this look      | its previous copy, else nothing   |
  * | broken  | has a copy / none             | that copy / nothing               |
  *
  * "Any hash" is deliberate: after a settings change a guest keeps the previous
@@ -23,7 +23,6 @@ import {
   brandedFilename,
   brandedKey,
   isOverlayHash,
-  overlayFailedMarker,
   type LiveOverlay,
 } from "./state";
 
@@ -35,6 +34,8 @@ export type OverlayServe =
 interface PhotoRow {
   media_type?: string | null;
   overlay_hash?: string | null;
+  /** The look the render job gave up on for this photo (migration 110). */
+  overlay_failed_hash?: string | null;
 }
 
 export function overlayServeFor(live: LiveOverlay | null, row: PhotoRow): OverlayServe {
@@ -47,15 +48,17 @@ export function overlayServeFor(live: LiveOverlay | null, row: PhotoRow): Overla
 
 /**
  * True when some photo lacks a copy of the CURRENT look and the job could
- * still make one: the render job has work. A photo marked as failed for this
- * look, and a broken overlay, are not work, so a gallery that is visited
+ * still make one: the render job has work. A photo the job gave up on for
+ * this look (overlay_failed_hash), and a broken overlay, are not work, so a gallery that is visited
  * often cannot keep re-firing a job that will only fail again.
  */
 export function overlayNeedsRender(live: LiveOverlay | null, rows: PhotoRow[]): boolean {
   if (!live || live.broken) return false;
-  const failed = overlayFailedMarker(live.hash);
   return rows.some(
-    (r) => r.media_type !== "video" && r.overlay_hash !== live.hash && r.overlay_hash !== failed
+    (r) =>
+      r.media_type !== "video" &&
+      r.overlay_hash !== live.hash &&
+      r.overlay_failed_hash !== live.hash
   );
 }
 

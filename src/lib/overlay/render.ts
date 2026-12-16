@@ -8,7 +8,7 @@
  * so the frame is identical at every size (text scales with the photo).
  */
 import sharp from "sharp";
-import { getObjectBuffer, getThumbnailKey, uploadToR2 } from "@/lib/r2/client";
+import { getObjectBuffer, getThumbnailKey, isR2NotFound, uploadToR2 } from "@/lib/r2/client";
 import { isUndecodableImageError } from "@/lib/thumbnails/generate";
 import { placeOverlay, type OverlayPlacement } from "./geometry";
 import type { OverlaySettings } from "./settings";
@@ -30,12 +30,46 @@ export interface LoadedPng {
   height: number;
 }
 
-/** Read an overlay PNG once per job run; its real size wins over the stored one. */
+/**
+ * The overlay image cannot be used at all: gone from storage, too big, or not
+ * an image sharp can read. Unlike a storage blip this will not fix itself, so
+ * the job gives up on the look (run.ts) instead of retrying forever.
+ */
+export class OverlayPngUnusable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "OverlayPngUnusable";
+  }
+}
+
+/**
+ * Read an overlay PNG once per job run and NORMALIZE it to 4-channel sRGB
+ * with alpha. A grayscale PNG decodes to 2 channels, and the per-photo
+ * opacity step (a 4-value linear) refuses it ("Band expansion using linear is
+ * unsupported"), so every photo would fail on a monochrome logo. Its real
+ * size wins over the stored one.
+ */
 export async function loadOverlayPng(key: string): Promise<LoadedPng> {
-  const buffer = await getObjectBuffer(key, MAX_PNG_BYTES);
-  const meta = await sharp(buffer).metadata();
-  if (!meta.width || !meta.height) throw new Error(`overlay PNG ${key} has no size`);
-  return { buffer, width: meta.width, height: meta.height };
+  let raw: Buffer;
+  try {
+    raw = await getObjectBuffer(key, MAX_PNG_BYTES);
+  } catch (err) {
+    if (isR2NotFound(err)) throw new OverlayPngUnusable(`overlay image ${key} is missing`);
+    if (err instanceof Error && err.message.includes("exceeds")) {
+      throw new OverlayPngUnusable(`overlay image ${key} is too large`);
+    }
+    throw err; // a storage blip: the caller retries
+  }
+  try {
+    const buffer = await sharp(raw).toColourspace("srgb").ensureAlpha().png().toBuffer();
+    const meta = await sharp(buffer).metadata();
+    if (!meta.width || !meta.height || meta.channels !== 4) throw new Error("unexpected shape");
+    return { buffer, width: meta.width, height: meta.height };
+  } catch (err) {
+    throw new OverlayPngUnusable(
+      `overlay image ${key} cannot be read: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
 }
 
 /**

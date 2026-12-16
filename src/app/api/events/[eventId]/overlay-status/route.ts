@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthUser } from "@/lib/auth/helpers";
 import { reportSystemError } from "@/lib/monitoring/report";
-import { liveOverlay, overlayFailedMarker } from "@/lib/overlay/state";
+import { liveOverlay } from "@/lib/overlay/state";
 import { overlayProgress } from "@/lib/overlay/run";
 import { requestOverlayRender } from "@/lib/overlay/request";
 import { getObjectSize } from "@/lib/r2/client";
@@ -15,8 +15,8 @@ import { getObjectSize } from "@/lib/r2/client";
  * not this gallery's; `pngMissing`: gone from storage). Asks the render job to
  * catch up when photos are still owed a copy (debounced, so polling is cheap).
  *
- * POST { retry: true } clears the "could not be framed" marks for the current
- * look and asks the job to try those photos again.
+ * POST { retry: true } clears overlay_failed_hash for the current look and
+ * asks the job to try those photos again.
  */
 export async function GET(
   _request: NextRequest,
@@ -94,9 +94,9 @@ export async function POST(
 
     const { count, error: upErr } = await supabase
       .from("images")
-      .update({ overlay_hash: null }, { count: "exact" })
+      .update({ overlay_failed_hash: null }, { count: "exact" })
       .eq("event_id", eventId)
-      .eq("overlay_hash", overlayFailedMarker(live.hash));
+      .eq("overlay_failed_hash", live.hash);
     if (upErr) throw upErr;
     if ((count ?? 0) > 0) requestOverlayRender(eventId);
     return NextResponse.json({ cleared: count ?? 0 });

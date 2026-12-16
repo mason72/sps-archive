@@ -292,7 +292,7 @@ interface OverlayStatus {
   total?: number;
   current?: number;
   missing?: number;
-  /** Photos the job gave up on for this look. */
+  /** Photos the job gave up on for this look (they keep any earlier copy). */
   failed?: number;
   /** The saved image is not this gallery's (e.g. carried over by a duplicate). */
   broken?: boolean;
@@ -412,8 +412,9 @@ function StatusLine({ status, onRetry }: { status: OverlayStatus; onRetry: () =>
       {failed > 0 && (
         <div className="mt-2 flex items-baseline justify-between gap-3">
           <p className="text-[11px] text-red-700 leading-relaxed">
-            {failed.toLocaleString()} {failed === 1 ? "photo" : "photos"} could not be framed, so
-            guests do not see {failed === 1 ? "it" : "them"}.
+            {failed.toLocaleString()} {failed === 1 ? "photo" : "photos"} could not be framed with
+            this design. Guests see {failed === 1 ? "its" : "their"} earlier version, or nothing if
+            there is none.
           </p>
           <button
             type="button"

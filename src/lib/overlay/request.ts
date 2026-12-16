@@ -16,3 +16,17 @@ export function requestOverlayRender(eventId: string): void {
     )
   );
 }
+
+/**
+ * Ask the cleanup job to clear copies nothing names any more (debounced an
+ * hour per event). Used when photos leave a gallery, whose copies would
+ * otherwise wait for that gallery's next render to be cleared.
+ */
+export function requestOverlayCleanup(eventId: string): void {
+  after(() =>
+    inngest.send({ name: "overlay/cleanup", data: { eventId } }).then(
+      () => undefined,
+      () => undefined
+    )
+  );
+}

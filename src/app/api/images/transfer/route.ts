@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requestOverlayRender } from "@/lib/overlay/request";
+import { requestOverlayCleanup, requestOverlayRender } from "@/lib/overlay/request";
 import { getAuthUser } from "@/lib/auth/helpers";
 import { syncSitePublication } from "@/lib/site/membership";
 import { scheduleSiteRevalidate } from "@/lib/site/revalidate";
@@ -139,6 +139,9 @@ export async function POST(request: NextRequest) {
         .in("id", ownedIds);
       if (updateError) throw updateError;
       requestOverlayRender(target.event_id);
+      for (const source of sourceEventIds) {
+        if (source !== target.event_id) requestOverlayCleanup(source);
+      }
     }
 
     // Link into the target section (append to its drag order). A re-copy of

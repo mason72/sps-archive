@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { brandDownloads, guestPhotoKeys, overlayNeedsRender, overlayServeFor } from "./serve";
-import { brandedFilename, brandedKey, liveOverlay, overlayFailedMarker, overlayForDuplicate, overlayHash } from "./state";
+import { brandedFilename, brandedKey, liveOverlay, overlayForDuplicate, overlayHash } from "./state";
 import { normalizeOverlaySettings, pinnedOverlayKey, sanitizeOverlayForEvent } from "./settings";
 
 const EV = "11111111-2222-3333-4444-555555555555";
@@ -136,13 +136,16 @@ describe("failing closed", () => {
     expect(liveOverlay(EV, { overlay: { enabled: true } })).toBeNull();
   });
 
-  it("holds back a photo marked failed, and does not count it as work", () => {
-    const failed = { overlay_hash: overlayFailedMarker(live.hash) };
-    expect(overlayServeFor(live, failed).kind).toBe("withheld");
-    expect(overlayNeedsRender(live, [failed])).toBe(false);
-    expect(overlayNeedsRender(live, [failed, { overlay_hash: null }])).toBe(true);
-    // A mark for an OLDER look is work again: a new look is a fresh try.
-    expect(overlayNeedsRender(live, [{ overlay_hash: overlayFailedMarker("0000000000000000") }])).toBe(true);
+  it("does not count a photo the job gave up on as work, and keeps its previous look", () => {
+    const gaveUp = { overlay_hash: "0000000000000000", overlay_failed_hash: live.hash };
+    // Guests keep the copy it already had; the failure never erases it.
+    expect(overlayServeFor(live, gaveUp)).toEqual({ kind: "branded", hash: "0000000000000000" });
+    // Given up with no copy at all: held back, never clean.
+    expect(overlayServeFor(live, { overlay_hash: null, overlay_failed_hash: live.hash }).kind).toBe("withheld");
+    expect(overlayNeedsRender(live, [gaveUp])).toBe(false);
+    expect(overlayNeedsRender(live, [gaveUp, { overlay_hash: null }])).toBe(true);
+    // Given up on an OLDER look is work again: a new look is a fresh try.
+    expect(overlayNeedsRender(live, [{ overlay_hash: null, overlay_failed_hash: "1111111111111111" }])).toBe(true);
   });
 });
 

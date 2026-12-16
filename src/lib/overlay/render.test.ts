@@ -1,6 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
-import { composeBranded, type LoadedPng } from "./render";
+
+// loadOverlayPng reads R2; here the "bucket" is a map, and a missing key
+// answers the way R2 does (NoSuchKey).
+const bucket = new Map<string, Buffer>();
+vi.mock("@/lib/r2/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/r2/client")>()),
+  getObjectBuffer: async (key: string) => {
+    const b = bucket.get(key);
+    if (!b) throw Object.assign(new Error("not found"), { name: "NoSuchKey" });
+    return b;
+  },
+  uploadToR2: async () => {},
+}));
+
+import { composeBranded, loadOverlayPng, OverlayPngUnusable, type LoadedPng } from "./render";
 import { normalizeOverlaySettings } from "./settings";
 
 /**
@@ -80,5 +94,40 @@ describe("composeBranded", () => {
     expect((await pixel(out.jpeg, 590, 10)).r).toBeGreaterThan(200); // logo: top-right 200×200
     expect((await pixel(out.jpeg, 10, 10)).b).toBeGreaterThan(200); // rest untouched
     expect((await pixel(out.jpeg, 590, 390)).b).toBeGreaterThan(200);
+  });
+});
+
+describe("loadOverlayPng", () => {
+  // A one-colour logo is often saved as grayscale + alpha: 2 channels. The
+  // opacity step used to refuse it on every photo (review of 613e408).
+  it("normalizes a grayscale PNG so opacity works on it", async () => {
+    const gray = await sharp({
+      create: { width: 40, height: 20, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } },
+    })
+      .toColourspace("b-w")
+      .png()
+      .toBuffer();
+    expect((await sharp(gray).metadata()).channels).toBe(2);
+    bucket.set("gray.png", gray);
+
+    const png = await loadOverlayPng("gray.png");
+    expect((await sharp(png.buffer).metadata()).channels).toBe(4);
+
+    const logo = normalizeOverlaySettings({ enabled: true, mode: "logo", anchor: "tl", sizePct: 50, marginPct: 0, opacityPct: 50 });
+    const { jpeg } = await composeBranded(await photo(400, 300), logo, { main: png });
+    // White at half opacity over blue: about (128, 128, 255).
+    const p = await pixel(jpeg, 10, 10);
+    expect(p.r).toBeGreaterThan(100);
+    expect(p.r).toBeLessThan(160);
+    expect(p.b).toBeGreaterThan(230);
+  });
+
+  it("calls a missing image unusable, not a blip", async () => {
+    await expect(loadOverlayPng("gone.png")).rejects.toBeInstanceOf(OverlayPngUnusable);
+  });
+
+  it("calls an image sharp cannot read unusable", async () => {
+    bucket.set("junk.png", Buffer.from("this is not a png"));
+    await expect(loadOverlayPng("junk.png")).rejects.toBeInstanceOf(OverlayPngUnusable);
   });
 });

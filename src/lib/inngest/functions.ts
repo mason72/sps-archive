@@ -845,11 +845,21 @@ export const coverRaster = inngest.createFunction(
  */
 const OVERLAY_BUDGET_MS = 8 * 60 * 1000;
 
+/**
+ * Render and cleanup share ONE lane, account-wide: never two at once, of
+ * either kind. Cleanup decides from the rows which copies nothing names, and
+ * the render job uploads a copy before it writes the row, so the two must
+ * never overlap (a cleanup reading the rows mid-render could delete a copy
+ * the render is about to name; review of 613e408). One lane also keeps the
+ * overlay to one of the free plan's 5 concurrent steps.
+ */
+const OVERLAY_LANE = { scope: "account" as const, key: '"overlay-lane"', limit: 1 };
+
 export const overlayRender = inngest.createFunction(
   {
     id: "overlay-render",
     retries: 2,
-    concurrency: { limit: 1 },
+    concurrency: OVERLAY_LANE,
     debounce: { key: "event.data.eventId", period: "10s", timeout: "2m" },
     // A run killed by the platform (time, memory) never reaches its own
     // reporting; without this nobody hears that a gallery is stuck unframed.
@@ -884,16 +894,19 @@ export const overlayRender = inngest.createFunction(
 
 /**
  * Overlay cleanup: delete an event's branded copies that no photo row names
- * any more (lib/overlay/cleanup.ts). Debounced an HOUR per event, so a guest
- * whose gallery is open on the previous look keeps its photos, and a run of
- * settings changes clears up once.
+ * any more (lib/overlay/cleanup.ts). Debounced an HOUR per event (at most
+ * 12h), so a guest whose gallery is open on the previous look keeps its
+ * photos, and a run of settings changes clears up once. Fired by a finished
+ * render and by photos moving out of a gallery.
  */
 export const overlayCleanup = inngest.createFunction(
   {
     id: "overlay-cleanup",
     retries: 2,
-    concurrency: { limit: 1 },
-    debounce: { key: "event.data.eventId", period: "1h" },
+    concurrency: OVERLAY_LANE,
+    // A gallery with steady activity keeps pushing the hour back; the
+    // timeout makes it run at least twice a day anyway.
+    debounce: { key: "event.data.eventId", period: "1h", timeout: "12h" },
   },
   { event: "overlay/cleanup" },
   async ({ event, step }) => {

@@ -55,17 +55,6 @@ export function isOverlayHash(v: unknown): v is string {
 }
 
 /**
- * `images.overlay_hash` for a photo the job could not frame for this look
- * (twice in a row, or because the overlay image itself is gone). Not a hash,
- * so serve.ts holds the photo back; and not "behind", so nothing re-triggers
- * the job for it. A new look (any settings change) is a new hash, so the
- * photo is tried again then; the Design panel's Retry clears the marker.
- */
-export function overlayFailedMarker(hash: string): string {
-  return `!${hash}`;
-}
-
-/**
  * Where one branded copy lives. Throws on an id or hash that is not the
  * expected shape: a key is never built from anything that could walk out of
  * the event's folder.
