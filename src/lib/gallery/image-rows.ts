@@ -6,7 +6,7 @@ import { fetchPagesInWaves } from "@/lib/supabase/paged";
  * and the owner's preview, which render through the same component.
  */
 export const GALLERY_IMAGE_FIELDS =
-  "id, r2_key, original_filename, parsed_name, width, height, aesthetic_score, taken_at, dominant_color, media_type, focal_x, focal_y, is_cover_upload";
+  "id, r2_key, original_filename, parsed_name, width, height, aesthetic_score, taken_at, dominant_color, media_type, focal_x, focal_y, is_cover_upload, overlay_hash";
 
 const PAGE = 1000;
 

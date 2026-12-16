@@ -969,6 +969,7 @@ export type Database = {
           media_type: string
           mime_type: string
           original_filename: string
+          overlay_hash: string | null
           parsed_name: string | null
           processing_error: string | null
           processing_status: string
@@ -1029,6 +1030,7 @@ export type Database = {
           media_type?: string
           mime_type: string
           original_filename: string
+          overlay_hash?: string | null
           parsed_name?: string | null
           processing_error?: string | null
           processing_status?: string
@@ -1089,6 +1091,7 @@ export type Database = {
           media_type?: string
           mime_type?: string
           original_filename?: string
+          overlay_hash?: string | null
           parsed_name?: string | null
           processing_error?: string | null
           processing_status?: string

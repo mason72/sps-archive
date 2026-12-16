@@ -22,6 +22,7 @@ export type UsageKind =
   | "video_process"
   | "zip_build"
   | "cover_raster"
+  | "overlay_render"
   | "email_send";
 
 export type UsageUnit = "seconds" | "bytes" | "images" | "emails";

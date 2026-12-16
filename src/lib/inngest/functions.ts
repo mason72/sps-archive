@@ -100,6 +100,21 @@ export const processUploadedImage = inngest.createFunction(
           ...(thumbs.dominantColor ? { dominant_color: thumbs.dominantColor } : {}),
         })
         .eq("id", imageId);
+
+      // A photo landing in a gallery whose overlay is live needs its branded
+      // copy before guests can see it. Inside this step on purpose: a step of
+      // its own would double this function's Inngest executions on the free
+      // plan. The render job is debounced per event, so a 500-photo upload is
+      // one render run, not 500.
+      const { data: ev } = await supabase
+        .from("events")
+        .select("settings")
+        .eq("id", eventId)
+        .maybeSingle();
+      const { liveOverlay } = await import("@/lib/overlay/state");
+      if (ev && liveOverlay(eventId, ev.settings)) {
+        await inngest.send({ name: "overlay/render", data: { eventId } }).catch(() => {});
+      }
     });
 
     // Images imported straight into a website section (TDP Website gallery)
@@ -814,6 +829,43 @@ export const coverRaster = inngest.createFunction(
       return composed;
     });
     return { eventId: event.data.eventId, key };
+  }
+);
+
+/**
+ * Overlay render: branded copies of an event's photos with its overlay (a
+ * holiday frame, a band, a logo). Fired by an overlay settings change (events
+ * PATCH), by a new photo landing in a gallery whose overlay is live, and by
+ * the gallery payload when a guest's photo is missing its copy. Debounced per
+ * event so slider drags collapse into one run; ONE run at a time account-wide
+ * (the free plan's 5 steps are shared with uploads, pulls and alarms). Each
+ * run works for a budget and re-fires while photos remain, like autoFocal.
+ */
+const OVERLAY_BUDGET_MS = 8 * 60 * 1000;
+
+export const overlayRender = inngest.createFunction(
+  {
+    id: "overlay-render",
+    retries: 2,
+    concurrency: { limit: 1 },
+    debounce: { key: "event.data.eventId", period: "10s", timeout: "2m" },
+  },
+  { event: "overlay/render" },
+  async ({ event, step }) => {
+    const result = await step.run("render", async () => {
+      const { runOverlayRender } = await import("@/lib/overlay/run");
+      return runOverlayRender(event.data.eventId, OVERLAY_BUDGET_MS);
+    });
+    // More to do and this run made progress: continue in a fresh run. A run
+    // that rendered nothing means what is left fails every time (reported per
+    // photo), so stop rather than spin on it.
+    if (result.rendered > 0 && result.remaining > 0) {
+      await step.sendEvent("continue-overlay", {
+        name: "overlay/render",
+        data: { eventId: event.data.eventId },
+      });
+    }
+    return result;
   }
 );
 

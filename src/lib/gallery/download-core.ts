@@ -9,6 +9,8 @@ import { resolveShareImageScope } from "@/lib/gallery/share-scope";
 import { downloadGateKind } from "@/lib/gallery/download-gate";
 import { asciiFilePart, uniqueFolderNames } from "@/lib/gallery/file-part";
 import { loadSectionLinks } from "@/lib/sections/gallery-members";
+import { liveOverlay } from "@/lib/overlay/state";
+import { brandDownloads } from "@/lib/overlay/serve";
 
 /**
  * Shared core for gallery ZIP downloads — used by the synchronous streaming
@@ -222,7 +224,7 @@ export type SelectionResult =
 function shareImages(supabase: DB, share: ShareRow) {
   const q = supabase
     .from("images")
-    .select("id, r2_key, original_filename, file_size")
+    .select("id, r2_key, original_filename, file_size, overlay_hash, media_type")
     .eq("event_id", share.event_id)
     .eq("thumbnail_generated", true)
     // A cover upload (a client logo) is shown as the cover, never handed out
@@ -231,6 +233,25 @@ function shareImages(supabase: DB, share: ShareRow) {
   const scope = resolveShareImageScope(share);
   if (scope.kind === "event") return q;
   return q.in("id", scope.kind === "images" ? scope.imageIds : []);
+}
+
+/**
+ * The event's live overlay, read for a download. Throws on a failed read: a
+ * read error must never quietly mean "no overlay" and hand out clean originals.
+ */
+async function readLiveOverlay(supabase: DB, eventId: string) {
+  const { data, error } = await supabase
+    .from("events")
+    .select("settings")
+    .eq("id", eventId)
+    .maybeSingle();
+  if (error) throw error;
+  return liveOverlay(eventId, data?.settings);
+}
+
+/** The row a download hands out: the branded copy while the overlay is live. */
+function toDownloadImage(img: DownloadImage): DownloadImage {
+  return { id: img.id, r2_key: img.r2_key, original_filename: img.original_filename, file_size: img.file_size };
 }
 
 /**
@@ -255,7 +276,12 @@ export async function selectShareImage(
   // A Supabase error is a return value, not a throw — a 400 here would
   // otherwise read as "image not in this share" and 404 forever.
   if (error) throw error;
-  return data ?? null;
+  if (!data) return null;
+  // Overlay live: the branded copy, or not found while it is still rendering
+  // (the gallery does not show that photo either). src/lib/overlay/serve.ts.
+  const overlay = await readLiveOverlay(supabase, share.event_id);
+  const branded = brandDownloads(share.event_id, overlay, [data]).images[0];
+  return branded ? toDownloadImage(branded) : null;
 }
 
 /**
@@ -343,7 +369,7 @@ export async function selectDownloadImages(
   if (resolveShareImageScope(share).kind === "none") {
     return { ok: false, status: 404, message: "No images available" };
   }
-  const allImages: DownloadImage[] = [];
+  const allImages: (DownloadImage & { overlay_hash: string | null; media_type: string })[] = [];
   const IMG_PAGE = 1000;
   for (let off = 0; ; off += IMG_PAGE) {
     const { data: page, error: pageErr } = await shareImages(supabase, share)
@@ -360,7 +386,15 @@ export async function selectDownloadImages(
     return { ok: false, status: 404, message: "No images available" };
   }
 
-  let images = allImages;
+  // Overlay live: every file is the branded copy, and a photo still rendering
+  // is left out, exactly as the gallery leaves it out (src/lib/overlay/serve.ts).
+  const overlay = await readLiveOverlay(supabase, share.event_id);
+  const brandedSet = brandDownloads(share.event_id, overlay, allImages).images.map(toDownloadImage);
+  if (brandedSet.length === 0) {
+    return { ok: false, status: 404, message: "Photos are still being prepared, try again in a few minutes" };
+  }
+
+  let images = brandedSet;
 
   // The event's sections and links, read ONCE and only when used: they answer
   // a one-section scope and the folder layout (full-gallery AND favorites
@@ -451,8 +485,13 @@ export async function selectDownloadImages(
 
   // Content-addressed cache key: same share + same exact image set → same
   // job. Any gallery or favorites change produces different ids → rebuild.
+  // With an overlay the FILES differ by look, so the key carries each file's
+  // key too: a ZIP cached under one frame is never handed out under another.
   const scopeKey = createHash("sha256")
-    .update(images.map((i) => i.id).join(","))
+    .update(
+      images.map((i) => i.id).join(",") +
+        (overlay ? `|overlay|${images.map((i) => i.r2_key).join(",")}` : "")
+    )
     .digest("hex")
     .slice(0, 24);
 

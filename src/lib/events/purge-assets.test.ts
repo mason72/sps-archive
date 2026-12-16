@@ -74,8 +74,8 @@ describe("purgeEventOwnedFiles", () => {
     deleteR2Prefix.mockReset().mockImplementation(async (p) => ({ deleted: 1, failedKeys: p.includes("covers") ? [`${p}cover-raster.jpg`] : [] }));
     const res = await purgeEventOwnedFiles("e1");
     expect(deleteR2Prefix.mock.calls.map((c) => c[0])).toEqual([
-      "events/e1/branding/", "events/e1/covers/", "events/e1/attachments/",
+      "events/e1/branding/", "events/e1/covers/", "events/e1/attachments/", "events/e1/branded/",
     ]);
-    expect(res).toEqual({ deleted: 3, failedKeys: ["events/e1/covers/cover-raster.jpg"] });
+    expect(res).toEqual({ deleted: 4, failedKeys: ["events/e1/covers/cover-raster.jpg"] });
   });
 });

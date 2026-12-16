@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthUser } from "@/lib/auth/helpers";
-import { getPresignedDownloadUrl, getCachedThumbnailUrl, getThumbnailKey, getDisplayKey, getCachedDownloadUrl } from "@/lib/r2/client";
+import { getPresignedDownloadUrl, getCachedThumbnailUrl, getDisplayKey, getCachedDownloadUrl } from "@/lib/r2/client";
 import { DEFAULT_BRANDING } from "@/types/user-profile";
 import { DEFAULT_EVENT_SETTINGS, normalizeCoverSettings } from "@/types/event-settings";
 import { coverGalleryFields } from "@/lib/cover/payload";
@@ -9,6 +9,9 @@ import { selfieSearchAvailable } from "@/lib/faces/selfie-availability";
 import { detectStackable } from "@/lib/gallery/stackable";
 import { loadSectionLinks } from "@/lib/sections/gallery-members";
 import { readGalleryImageRows } from "@/lib/gallery/image-rows";
+import { liveOverlay } from "@/lib/overlay/state";
+import { guestPhotoKeys, overlayNeedsRender, overlayServeFor } from "@/lib/overlay/serve";
+import { requestOverlayRender } from "@/lib/overlay/request";
 import { firstScreenImageIds } from "@/lib/gallery/first-screen";
 
 /**
@@ -113,6 +116,14 @@ export async function GET(
     // used to reach the "All" tab, search and the mosaic tiles (lesson 184).
     // Filtered AFTER coverImageRow is captured, because a logo can BE the cover.
     rawImages = rawImages.filter((img) => !img.is_cover_upload);
+
+    // Photo overlay: the preview shows exactly what a guest gets (branded
+    // copies, unrendered photos held back). One rule: src/lib/overlay/serve.ts.
+    const overlay = liveOverlay(eventId, event.settings);
+    if (overlay) {
+      if (overlayNeedsRender(overlay, rawImages)) requestOverlayRender(eventId);
+      rawImages = rawImages.filter((img) => overlayServeFor(overlay, img).kind !== "withheld");
+    }
 
     // 5. Build gallery settings from event settings
     const eventSettings = (event.settings ?? {}) as Record<string, unknown>;
@@ -226,12 +237,19 @@ export async function GET(
     // pair, same as the live gallery)
     const images = await Promise.all(
       sentRows.map(async (img) => {
+        const serve = overlayServeFor(overlay, img);
+        const keys = guestPhotoKeys(
+          eventId,
+          img,
+          serve.kind === "withheld" ? { kind: "plain" } : serve,
+          false
+        );
         const [thumbnailUrl, thumbnailLgUrl, originalUrl] = await Promise.all([
-          getCachedThumbnailUrl(getThumbnailKey(img.r2_key)),
-          getCachedThumbnailUrl(getThumbnailKey(img.r2_key, "thumb-lg")),
+          getCachedThumbnailUrl(keys.md),
+          getCachedThumbnailUrl(keys.lg),
           // Non-renderable originals (TIFF) fall back to the 800px JPEG so the
           // preview lightbox shows them instead of a broken image.
-          getCachedDownloadUrl(getDisplayKey(img.r2_key), 14400),
+          getCachedDownloadUrl(keys.display ?? getDisplayKey(img.r2_key), 14400),
         ]);
 
         return {

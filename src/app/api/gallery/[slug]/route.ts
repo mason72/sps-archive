@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { galleryAuthCookieName, isGalleryUnlocked } from "@/lib/gallery/password-cookie";
 import { after } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
-import { getPresignedDownloadUrl, getCachedThumbnailUrl, getThumbnailKey, getDisplayKey, getWithheldDisplayKey, getCachedDownloadUrl } from "@/lib/r2/client";
+import { getPresignedDownloadUrl, getCachedThumbnailUrl, getDisplayKey, getWithheldDisplayKey, getCachedDownloadUrl } from "@/lib/r2/client";
 import { verifyPassword } from "@/lib/shares/hash";
 import { DEFAULT_BRANDING } from "@/types/user-profile";
 import type { GalleryBranding, GallerySettings } from "@/types/gallery";
@@ -19,6 +19,9 @@ import { getOptionalUserId } from "@/lib/auth/helpers";
 import { detectStackable } from "@/lib/gallery/stackable";
 import { loadSectionLinks } from "@/lib/sections/gallery-members";
 import { readGalleryImageRows } from "@/lib/gallery/image-rows";
+import { liveOverlay } from "@/lib/overlay/state";
+import { guestPhotoKeys, overlayNeedsRender, overlayServeFor } from "@/lib/overlay/serve";
+import { requestOverlayRender } from "@/lib/overlay/request";
 import { firstScreenImageIds } from "@/lib/gallery/first-screen";
 import {
   resolveShareImageScope,
@@ -241,6 +244,16 @@ export async function GET(
     // Filtered AFTER coverImageRow is captured, because a logo can BE the cover.
     rawImages = rawImages.filter((img) => !img.is_cover_upload);
 
+    // 5b. Photo overlay (a holiday frame, a band, a logo). While it is live a
+    // guest sees each photo's BRANDED copy, and a photo whose copy is not
+    // rendered yet is held back rather than shown clean (src/lib/overlay/serve.ts).
+    // Filtered before sections are built, so a held-back photo is simply absent.
+    const overlay = liveOverlay(share.event_id, event.settings);
+    if (overlay) {
+      if (overlayNeedsRender(overlay, rawImages)) requestOverlayRender(share.event_id);
+      rawImages = rawImages.filter((img) => overlayServeFor(overlay, img).kind !== "withheld");
+    }
+
     // 6. Build gallery settings from event settings
     //
     // A SELECTION share is a handful of photos the photographer picked — not a
@@ -390,19 +403,25 @@ export async function GET(
 
     const images = await Promise.all(
       sentRows.map(async (img) => {
-        // null = no withheld-safe rendition exists (video), so the asset is
-        // omitted rather than leaked. See getWithheldDisplayKey.
-        const displayKey = displayWithheld
-          ? getWithheldDisplayKey(img.r2_key)
-          : getDisplayKey(img.r2_key);
+        // Branded copies when the overlay is live, the photo's own files
+        // otherwise (withheld photos were filtered out in 5b). display null =
+        // no withheld-safe rendition exists (video), so the asset is omitted
+        // rather than leaked. See getWithheldDisplayKey.
+        const serve = overlayServeFor(overlay, img);
+        const keys = guestPhotoKeys(
+          share.event_id,
+          img,
+          serve.kind === "withheld" ? { kind: "plain" } : serve,
+          displayWithheld
+        );
 
         const urls = await Promise.all([
-          getCachedThumbnailUrl(getThumbnailKey(img.r2_key)),
-          getCachedThumbnailUrl(getThumbnailKey(img.r2_key, "thumb-lg")),
+          getCachedThumbnailUrl(keys.md),
+          getCachedThumbnailUrl(keys.lg),
           // Lightbox/full view: web-viewable original, or the 800px JPEG for
           // non-renderable formats (TIFF) and for withheld originals.
-          displayKey
-            ? getCachedDownloadUrl(displayKey, 14400)
+          keys.display
+            ? getCachedDownloadUrl(keys.display, 14400)
             : Promise.resolve(null),
         ]);
 
