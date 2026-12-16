@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthUser } from "@/lib/auth/helpers";
 import { getPresignedUploadUrl, getPresignedDownloadUrl } from "@/lib/r2/client";
 import { reportSystemError } from "@/lib/monitoring/report";
+import { loadOverlayPng, OverlayPngUnusable } from "@/lib/overlay/render";
 import {
   OVERLAY_EXTENSIONS,
   OVERLAY_MAX_BYTES,
@@ -94,7 +95,20 @@ export async function GET(
       return NextResponse.json({ error: "Invalid key" }, { status: 400 });
     }
     const url = await getPresignedDownloadUrl(key, 3600);
-    return NextResponse.json({ url });
+    if (request.nextUrl.searchParams.get("pieces") !== "1") {
+      return NextResponse.json({ url });
+    }
+    // Split mode's preview: the pieces from the renderer's own loader, so the
+    // preview cuts the design exactly where the photos will.
+    try {
+      const png = await loadOverlayPng(key);
+      return NextResponse.json({ url, pieces: png.pieces });
+    } catch (err) {
+      if (err instanceof OverlayPngUnusable) {
+        return NextResponse.json({ url, pieces: null, unusable: err.message }, { status: 422 });
+      }
+      throw err;
+    }
   } catch (error) {
     await reportSystemError("overlay-png.view", error, { eventId: eventIdForReport });
     return NextResponse.json({ error: "Failed" }, { status: 500 });

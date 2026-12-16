@@ -3,14 +3,15 @@
  * composited on, at full size plus the two grid sizes (lg 800, md 400). The
  * ORIGINAL is read and never written. Server-only (sharp).
  *
- * Placement is `placeOverlay` (geometry.ts), the same function the Design
+ * Placement is `overlayLayers` (geometry.ts), the same function the Design
  * preview draws with. The grid sizes are resized FROM the branded full image,
  * so the frame is identical at every size (text scales with the photo).
  */
 import sharp from "sharp";
 import { getObjectBuffer, getObjectSize, getThumbnailKey, isR2NotFound, uploadToR2 } from "@/lib/r2/client";
 import { isUndecodableImageError } from "@/lib/thumbnails/generate";
-import { placeOverlay, type OverlayPlacement } from "./geometry";
+import { overlayLayers, type OverlayLayer } from "./geometry";
+import { findOverlayPieces, type OverlayPiece } from "./pieces";
 import type { OverlaySettings } from "./settings";
 import { brandedKey, type BrandedSize } from "./state";
 
@@ -28,6 +29,30 @@ export interface LoadedPng {
   buffer: Buffer;
   width: number;
   height: number;
+  /** The design's separate pieces, for split mode (pieces.ts). */
+  pieces: OverlayPiece[];
+}
+
+/** Pieces are found on the design at this fraction of its size (fast, and exact enough). */
+const PIECES_GRID = 4;
+
+/**
+ * The pieces of a design, from its bytes. The ONE reader for the renderer and
+ * the owner's preview (overlay-png route), so both always agree.
+ */
+export async function overlayPieces(buffer: Buffer, width: number, height: number): Promise<OverlayPiece[]> {
+  const w = Math.max(1, Math.round(width / PIECES_GRID));
+  const h = Math.max(1, Math.round(height / PIECES_GRID));
+  const { data, info } = await sharp(buffer)
+    .ensureAlpha()
+    .extractChannel(3)
+    .resize(w, h, { fit: "fill", kernel: "cubic" })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  if (info.channels !== 1 || data.length !== info.width * info.height) {
+    throw new Error("overlayPieces: unexpected alpha shape");
+  }
+  return findOverlayPieces(new Uint8Array(data), info.width, info.height, width, height);
 }
 
 /**
@@ -67,7 +92,8 @@ export async function loadOverlayPng(key: string): Promise<LoadedPng> {
     const buffer = await sharp(raw).toColourspace("srgb").ensureAlpha().png().toBuffer();
     const meta = await sharp(buffer).metadata();
     if (!meta.width || !meta.height || meta.channels !== 4) throw new Error("unexpected shape");
-    return { buffer, width: meta.width, height: meta.height };
+    const pieces = await overlayPieces(buffer, meta.width, meta.height);
+    return { buffer, width: meta.width, height: meta.height, pieces };
   } catch (err) {
     throw new OverlayPngUnusable(
       `overlay image ${key} cannot be read: ${err instanceof Error ? err.message : String(err)}`
@@ -82,7 +108,7 @@ export async function loadOverlayPng(key: string): Promise<LoadedPng> {
  */
 export async function prepareOverlay(
   png: LoadedPng,
-  p: OverlayPlacement,
+  p: OverlayLayer,
   photoWidth: number,
   photoHeight: number,
   opacityPct: number
@@ -100,8 +126,17 @@ export async function prepareOverlay(
   // One sharp pipeline, no raw pixels in JavaScript: a full frame at 45 MP is
   // 180 MB as RGBA, and two renders run side by side. Opacity scales only the
   // alpha channel (proved by a 4x4 probe: alpha 255 -> 127 at 0.5).
-  let layer = sharp(png.buffer)
-    .ensureAlpha()
+  // A split piece is cut out of the design first, then sized like any layer.
+  let layer = sharp(png.buffer).ensureAlpha();
+  if (p.crop) {
+    layer = sharp(
+      await layer
+        .extract({ left: p.crop.x, top: p.crop.y, width: p.crop.width, height: p.crop.height })
+        .png({ compressionLevel: 1 })
+        .toBuffer()
+    );
+  }
+  layer = layer
     .resize(W, H, { fit: "fill" })
     .extract({ left: x0 - L, top: y0 - T, width: x1 - x0, height: y1 - y0 });
   if (opacityPct < 100) layer = layer.linear([1, 1, 1, opacityPct / 100], [0, 0, 0, 0]);
@@ -126,7 +161,7 @@ export async function composeBranded(
   pngs: { main: LoadedPng; portrait?: LoadedPng | null }
 ): Promise<{ jpeg: Buffer; width: number; height: number }> {
   const { width, height } = await uprightSize(source);
-  const placement = placeOverlay({
+  const layers = overlayLayers({
     mode: settings.mode,
     anchor: settings.anchor,
     sizePct: settings.sizePct,
@@ -135,14 +170,20 @@ export async function composeBranded(
     photoHeight: height,
     png: pngs.main,
     portraitPng: pngs.portrait ?? null,
+    pieces: pngs.main.pieces,
+    portraitPieces: pngs.portrait?.pieces ?? null,
   });
-  const png = placement.source === "portrait" && pngs.portrait ? pngs.portrait : pngs.main;
-  const layer = await prepareOverlay(png, placement, width, height, settings.opacityPct);
+  const drawn = [];
+  for (const l of layers) {
+    const png = l.source === "portrait" && pngs.portrait ? pngs.portrait : pngs.main;
+    const prepared = await prepareOverlay(png, l, width, height, settings.opacityPct);
+    if (prepared) drawn.push({ ...prepared, blend: "over" as const });
+  }
 
   // .rotate() bakes the EXIF orientation in (and the output carries no EXIF,
   // so no GPS on a guest copy); composite runs on the upright image.
   let pipeline = sharp(source, { failOn: "none" }).rotate();
-  if (layer) pipeline = pipeline.composite([{ ...layer, blend: "over" }]);
+  if (drawn.length) pipeline = pipeline.composite(drawn);
   const jpeg = await pipeline.jpeg({ quality: FULL_QUALITY, chromaSubsampling: "4:4:4" }).toBuffer();
   return { jpeg, width, height };
 }

@@ -15,7 +15,7 @@ vi.mock("@/lib/r2/client", async (importOriginal) => ({
   uploadToR2: async () => {},
 }));
 
-import { composeBranded, loadOverlayPng, OverlayPngUnusable, type LoadedPng } from "./render";
+import { composeBranded, loadOverlayPng, overlayPieces, OverlayPngUnusable, type LoadedPng } from "./render";
 import { normalizeOverlaySettings } from "./settings";
 
 /**
@@ -35,7 +35,7 @@ async function bandPng(): Promise<LoadedPng> {
     }
   }
   const buffer = await sharp(raw, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
-  return { buffer, width: w, height: h };
+  return { buffer, width: w, height: h, pieces: await overlayPieces(buffer, w, h) };
 }
 
 async function photo(width: number, height: number, orientation?: number): Promise<Buffer> {
@@ -90,11 +90,45 @@ describe("composeBranded", () => {
   it("places a logo inside the margin of the right corner", async () => {
     const logo = normalizeOverlaySettings({ enabled: true, mode: "logo", anchor: "tr", sizePct: 50, marginPct: 0 });
     const square = sharp({ create: { width: 100, height: 100, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } } });
-    const main = { buffer: await square.png().toBuffer(), width: 100, height: 100 };
+    const main = { buffer: await square.png().toBuffer(), width: 100, height: 100, pieces: [] };
     const out = await composeBranded(await photo(600, 400), logo, { main });
     expect((await pixel(out.jpeg, 590, 10)).r).toBeGreaterThan(200); // logo: top-right 200×200
     expect((await pixel(out.jpeg, 10, 10)).b).toBeGreaterThan(200); // rest untouched
     expect((await pixel(out.jpeg, 590, 390)).b).toBeGreaterThan(200);
+  });
+  it("split: cuts the pieces apart and pins them to their corners at one size", async () => {
+    // A 200×100 design: a red 40×30 block in the top-right corner, a green
+    // 40×30 block in the bottom-left. On a 300×600 vertical photo the one
+    // scale is min(300/200, 600/100) = 1.5, so both are 60×45, in their corners.
+    const raw = Buffer.alloc(200 * 100 * 4);
+    const paint = (x0: number, y0: number, x1: number, y1: number, rgb: [number, number, number]) => {
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const i = (y * 200 + x) * 4;
+        raw[i] = rgb[0]; raw[i + 1] = rgb[1]; raw[i + 2] = rgb[2]; raw[i + 3] = 255;
+      }
+    };
+    paint(160, 0, 200, 30, [255, 0, 0]);
+    paint(0, 70, 40, 100, [0, 255, 0]);
+    const buffer = await sharp(raw, { raw: { width: 200, height: 100, channels: 4 } }).png().toBuffer();
+    const main = { buffer, width: 200, height: 100, pieces: await overlayPieces(buffer, 200, 100) };
+    expect(main.pieces).toHaveLength(2);
+    const split = normalizeOverlaySettings({ enabled: true, mode: "split" });
+    const out = await composeBranded(await photo(300, 600), split, { main });
+
+    const red = (p: { r: number; g: number; b: number }) => p.r > 200 && p.g < 80 && p.b < 80;
+    const green = (p: { r: number; g: number; b: number }) => p.g > 200 && p.r < 80 && p.b < 80;
+    // Red: x 240..300, y 0..45. Inside its corner, and its far edges where they should be.
+    expect(red(await pixel(out.jpeg, 295, 5))).toBe(true);
+    expect(red(await pixel(out.jpeg, 243, 42))).toBe(true);
+    expect(red(await pixel(out.jpeg, 236, 5))).toBe(false);
+    expect(red(await pixel(out.jpeg, 295, 49))).toBe(false);
+    // Green: x 0..60, y 555..600. The same size, in the opposite corner.
+    expect(green(await pixel(out.jpeg, 5, 595))).toBe(true);
+    expect(green(await pixel(out.jpeg, 57, 558))).toBe(true);
+    expect(green(await pixel(out.jpeg, 64, 595))).toBe(false);
+    expect(green(await pixel(out.jpeg, 5, 551))).toBe(false);
+    // The middle is the photo.
+    expect((await pixel(out.jpeg, 150, 300)).b).toBeGreaterThan(200);
   });
 });
 

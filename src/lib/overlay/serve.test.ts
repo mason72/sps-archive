@@ -53,6 +53,11 @@ describe("overlayHash", () => {
     expect(overlayHash("99999999-2222-3333-4444-555555555555", s)).not.toBe(overlayHash(EV, s));
     expect(overlayHash(EV, { ...s, mode: "logo", sizePct: 20 })).not.toBe(overlayHash(EV, { ...s, mode: "logo", sizePct: 21 }));
   });
+  it("split is its own look, and ignores the anchor it does not use", () => {
+    const split = { ...s, mode: "split" as const };
+    expect(overlayHash(EV, split)).not.toBe(overlayHash(EV, s));
+    expect(overlayHash(EV, { ...split, anchor: "t" })).toBe(overlayHash(EV, split));
+  });
 });
 
 describe("brandedKey", () => {

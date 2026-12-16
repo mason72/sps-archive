@@ -2,7 +2,7 @@
 
 /**
  * Design > Overlay: a frame, band or logo drawn on every photo guests get.
- * The preview lays the PNG out with `placeOverlay`, the same function the
+ * The preview lays the PNG out with `overlayLayers`, the same function the
  * renderer uses, on three of the gallery's own photos (a horizontal, a
  * vertical, and a third shape), so what is shown here is what guests get.
  */
@@ -14,13 +14,14 @@ import {
   LOGO_SIZE_RANGE,
   MARGIN_RANGE,
   OPACITY_RANGE,
-  placeOverlay,
+  overlayLayers,
   placementAsPercent,
   shapeOf,
   type OverlayAnchor,
   type OverlayMode,
 } from "@/lib/overlay/geometry";
 import type { OverlayPng, OverlaySettings } from "@/lib/overlay/settings";
+import type { OverlayPiece } from "@/lib/overlay/pieces";
 import { Seg, SliderRow } from "./CoverLayoutTab";
 
 export interface OverlayPreviewImage {
@@ -35,6 +36,7 @@ export interface OverlayPreviewImage {
 const MODE_COPY: Record<OverlayMode, string> = {
   frame: "Drawn over the whole photo. Best for borders on every edge.",
   band: "A full-width strip on the top or bottom edge. Keeps its shape on vertical photos.",
+  split: "Each piece keeps its own corner or edge, all at one size. For designs with a top and a bottom.",
   logo: "A mark in one spot, sized from the photo's shorter side.",
 };
 
@@ -57,8 +59,11 @@ export function OverlayTab({
   onChange: (partial: Partial<OverlaySettings>) => void;
   images?: OverlayPreviewImage[];
 }) {
-  const mainUrl = usePngUrl(eventId, overlay.png?.key);
-  const portraitUrl = usePngUrl(eventId, overlay.portraitPng?.key);
+  const split = overlay.mode === "split";
+  const main = usePng(eventId, overlay.png?.key, split);
+  const portrait = usePng(eventId, overlay.portraitPng?.key, split);
+  const mainUrl = main.url;
+  const portraitUrl = portrait.url;
   const { status, retry } = useOverlayStatus(eventId, overlay);
 
   return (
@@ -104,7 +109,14 @@ export function OverlayTab({
 
         {overlay.png && (
           <>
-            <OverlayPreview overlay={overlay} mainUrl={mainUrl} portraitUrl={portraitUrl} images={images} />
+            <OverlayPreview
+              overlay={overlay}
+              mainUrl={mainUrl}
+              portraitUrl={portraitUrl}
+              pieces={main.pieces}
+              portraitPieces={portrait.pieces}
+              images={images}
+            />
 
             {overlay.enabled && status && <StatusLine status={status} onRetry={retry} />}
 
@@ -116,6 +128,7 @@ export function OverlayTab({
                 options={[
                   { value: "frame", label: "Frame" },
                   { value: "band", label: "Band" },
+                  { value: "split", label: "Split" },
                   { value: "logo", label: "Logo" },
                 ]}
               />
@@ -225,11 +238,15 @@ function OverlayPreview({
   overlay,
   mainUrl,
   portraitUrl,
+  pieces,
+  portraitPieces,
   images,
 }: {
   overlay: OverlaySettings;
   mainUrl: string | null;
   portraitUrl: string | null;
+  pieces: OverlayPiece[] | null;
+  portraitPieces: OverlayPiece[] | null;
   images?: OverlayPreviewImage[];
 }) {
   const samples = useMemo(() => pickSamples(images), [images]);
@@ -244,7 +261,7 @@ function OverlayPreview({
         {samples.map((img) => {
           const w = img.width!;
           const h = img.height!;
-          const p = placeOverlay({
+          const layers = overlayLayers({
             mode: overlay.mode,
             anchor: overlay.anchor,
             sizePct: overlay.sizePct,
@@ -253,9 +270,9 @@ function OverlayPreview({
             photoHeight: h,
             png: overlay.png!,
             portraitPng: overlay.portraitPng ?? null,
+            pieces,
+            portraitPieces,
           });
-          const pct = placementAsPercent(p, w, h);
-          const src = p.source === "portrait" && portraitUrl ? portraitUrl : mainUrl;
           return (
             <div
               key={img.id}
@@ -264,19 +281,40 @@ function OverlayPreview({
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={img.thumbnailLgUrl ?? img.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={src}
-                alt=""
-                className="absolute max-w-none pointer-events-none"
-                style={{
-                  left: `${pct.left}%`,
-                  top: `${pct.top}%`,
-                  width: `${pct.width}%`,
-                  height: `${pct.height}%`,
-                  opacity: overlay.opacityPct / 100,
-                }}
-              />
+              {layers.map((l, i) => {
+                const pct = placementAsPercent(l, w, h);
+                const src = l.source === "portrait" && portraitUrl ? portraitUrl : mainUrl;
+                const design = l.source === "portrait" && overlay.portraitPng ? overlay.portraitPng : overlay.png!;
+                const crop = l.crop ?? { x: 0, y: 0, width: design.width, height: design.height };
+                // The layer's box clips; the whole design sits inside it, scaled
+                // and shifted so only the crop shows (the renderer's extract).
+                return (
+                  <div
+                    key={i}
+                    className="absolute overflow-hidden pointer-events-none"
+                    style={{
+                      left: `${pct.left}%`,
+                      top: `${pct.top}%`,
+                      width: `${pct.width}%`,
+                      height: `${pct.height}%`,
+                      opacity: overlay.opacityPct / 100,
+                    }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={src}
+                      alt=""
+                      className="absolute max-w-none"
+                      style={{
+                        left: `${(-crop.x / crop.width) * 100}%`,
+                        top: `${(-crop.y / crop.height) * 100}%`,
+                        width: `${(design.width / crop.width) * 100}%`,
+                        height: `${(design.height / crop.height) * 100}%`,
+                      }}
+                    />
+                  </div>
+                );
+              })}
             </div>
           );
         })}
@@ -471,23 +509,40 @@ function AnchorGrid({ value, onChange }: { value: OverlayAnchor; onChange: (a: O
   );
 }
 
-/** Resolve a saved PNG key to a viewable URL. */
-function usePngUrl(eventId: string, key?: string) {
-  const [url, setUrl] = useState<{ key: string; url: string } | null>(null);
+/**
+ * Resolve a saved PNG key to a viewable URL and, for split mode, its pieces.
+ * The pieces come from the server's own loader (the renderer's), never from a
+ * second detector in the browser, so the preview cuts where the photos will.
+ */
+function usePng(eventId: string, key: string | undefined, withPieces: boolean) {
+  const [state, setState] = useState<{
+    key: string;
+    url: string | null;
+    pieces: OverlayPiece[] | null;
+    withPieces: boolean;
+  } | null>(null);
   useEffect(() => {
     if (!key) return;
     let cancelled = false;
-    fetch(`/api/events/${eventId}/overlay-png?key=${encodeURIComponent(key)}`)
-      .then((r) => (r.ok ? r.json() : null))
+    const q = `key=${encodeURIComponent(key)}${withPieces ? "&pieces=1" : ""}`;
+    fetch(`/api/events/${eventId}/overlay-png?${q}`)
+      // A 422 (unreadable image) still carries the URL; pieces stay null.
+      .then((r) => (r.ok || r.status === 422 ? r.json() : null))
       .then((d) => {
-        if (!cancelled && d?.url) setUrl({ key, url: d.url });
+        if (cancelled || !d?.url) return;
+        setState({ key, url: d.url, pieces: Array.isArray(d.pieces) ? d.pieces : null, withPieces });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [eventId, key]);
-  return key && url?.key === key ? url.url : null;
+  }, [eventId, key, withPieces]);
+  const current = key && state?.key === key ? state : null;
+  return {
+    url: current?.url ?? null,
+    // Pieces asked for under a different mode are not trusted to be loaded.
+    pieces: current && current.withPieces === withPieces ? current.pieces : null,
+  };
 }
 
 /** Share of fully transparent pixels, sampled on a small canvas. */
