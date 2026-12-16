@@ -18,8 +18,13 @@
  * detector, bump the version, and every split look re-renders (state.ts).
  */
 
-/** Bump when the detector's output can change for the same bytes. */
-export const PIECES_VERSION = 1;
+/**
+ * Bump when split's pixels can change for the same bytes and settings: the
+ * detector's output, or how overlayLayers places the pieces. It is in the hash
+ * of split looks only, so frame, band and logo never re-render for it.
+ * 2 (2026-12-16): split scales to the photo's full width, not to fit.
+ */
+export const PIECES_VERSION = 2;
 
 /** Past this many islands the design is a texture, not pieces: draw it whole. */
 export const MAX_PIECES = 12;

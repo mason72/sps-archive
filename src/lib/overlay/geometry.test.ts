@@ -113,7 +113,6 @@ describe("overlayLayers: split", () => {
   ];
   const split = { ...base, mode: "split" as const, anchor: "b" as const, pieces };
   const scaleOf = (l: { width: number; crop: { width: number } | null }) => l.width / l.crop!.width;
-  const area = (ls: { width: number; height: number }[]) => ls.reduce((n, l) => n + l.width * l.height, 0);
 
   it("reproduces the design exactly on a photo its own shape", () => {
     const ls = overlayLayers({ ...split, photoWidth: 6000, photoHeight: 4000 });
@@ -130,7 +129,8 @@ describe("overlayLayers: split", () => {
       const ls = overlayLayers({ ...split, photoWidth: w, photoHeight: h });
       expect(ls).toHaveLength(2);
       expect(scaleOf(ls[0])).toBeCloseTo(scaleOf(ls[1]), 9);
-      expect(scaleOf(ls[0])).toBeCloseTo(Math.min(w / 1536, h / 1024), 9);
+      // The width ratio: none of these shapes is wide enough for the pieces to meet.
+      expect(scaleOf(ls[0])).toBeCloseTo(w / 1536, 9);
     }
   });
 
@@ -145,23 +145,30 @@ describe("overlayLayers: split", () => {
     expect(bottom.height).toBeCloseTo(428 * s);
   });
 
-  it("on a wide photo: corners stay in their corners, a centered piece stays centered", () => {
+  it("on a wide photo: spans edge to edge, never ending in the middle (Mason, 2026-12-16)", () => {
     const ls = overlayLayers({ ...split, photoWidth: 6000, photoHeight: 3375 });
     const [tr, bottom] = ls;
+    const s = 6000 / 1536;
     expect(tr.top).toBe(0);
     expect(tr.left + tr.width).toBeCloseTo(6000);
     expect(bottom.top + bottom.height).toBeCloseTo(3375);
-    // The piece's center keeps its offset from the design's center (-8 px there).
-    const s = 3375 / 1024;
-    expect(bottom.left + bottom.width / 2).toBeCloseTo(3000 + (760 - 768) * s);
+    // The bottom piece starts at the photo's left edge, as it does in the design,
+    // and ends where the design's own ink ends (1520 of 1536).
+    expect(bottom.left).toBeCloseTo(0);
+    expect(bottom.left + bottom.width).toBeCloseTo(1520 * s);
   });
 
-  it("never covers more of a photo than the design covers of its own shape", () => {
-    const own = area(overlayLayers({ ...split, photoWidth: 1536, photoHeight: 1024 })) / (1536 * 1024);
-    for (const [w, h] of [[4000, 6000], [6000, 3375], [4000, 4000], [9000, 3000]]) {
-      const share = area(overlayLayers({ ...split, photoWidth: w, photoHeight: h })) / (w * h);
-      expect(share).toBeLessThanOrEqual(own + 1e-9);
-    }
+  it("on a panorama: backs off just enough that top and bottom never collide or leave the photo", () => {
+    const [w, h] = [9000, 3000];
+    const ls = overlayLayers({ ...split, photoWidth: w, photoHeight: h });
+    const [tr, bottom] = ls;
+    // Full width would need 5.86x and stack 320 + 428 design px into 4,383 px.
+    // The largest scale that fits both is 3000 / 748 (the two heights).
+    expect(scaleOf(tr)).toBeCloseTo(3000 / 748, 2); // within the half-pixel rounding allowance
+    expect(scaleOf(tr)).toBeGreaterThanOrEqual(Math.min(w / 1536, h / 1024));
+    expect(tr.top + tr.height).toBeLessThanOrEqual(bottom.top + 0.5);
+    expect(bottom.top + bottom.height).toBeCloseTo(h);
+    expect(scaleOf(bottom)).toBeCloseTo(scaleOf(tr), 9);
   });
 
   it("draws nothing until the pieces are known, never the whole design out of place", () => {
