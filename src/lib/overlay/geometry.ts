@@ -15,9 +15,9 @@
  * |         | the top or bottom edge       | to the edge, anything past the far edge is cut   |
  * | "logo"  | a mark in one of 9 spots     | sizePct of the photo's SHORTER side, so a logo   |
  * |         |                              | looks the same on vertical and horizontal photos |
- * | "split" | the design's separate pieces | ONE scale for every piece: the largest at which   |
- * |         | (pieces.ts), each pinned to  | the whole design fits the photo. Each piece keeps |
- * |         | the corner/edge it hugs      | its corner or edge; nothing is stretched or cut   |
+ * | "split" | the design's separate pieces | ONE scale for every piece: the design spans the  |
+ * |         | (pieces.ts), each pinned to  | photo's full width (pieces backing off only to   |
+ * |         | the corner/edge it hugs      | not collide). Nothing is stretched or cut         |
  *
  * Why "band" exists (SPS has only corner + frame): a holiday frame like the
  * Davis Wright Tremaine one is transparent except a script title along the
@@ -144,13 +144,17 @@ export interface OverlayLayer extends OverlayPlacement {
  * Every layer to draw on one photo. Frame, band and logo are one layer (the
  * whole PNG at `placeOverlay`). Split is one layer per piece:
  *
- * - ONE scale `s = min(photoW / designW, photoH / designH)` for every piece,
- *   so two corner branches drawn the same size stay the same size (Mason,
- *   2026-12-16). It is the largest scale at which the whole design fits the
- *   photo, so the design never covers more of a photo than it does of a photo
- *   its own shape. On a photo taller than the design it is the width ratio and
- *   every piece keeps its exact horizontal place; on a wider one, the height
- *   ratio and every piece keeps its vertical place.
+ * - ONE scale for every piece, so two corner branches drawn the same size
+ *   stay the same size (Mason, 2026-12-16).
+ * - That scale is the WIDTH ratio, `photoW / designW`: the design always spans
+ *   the photo edge to edge, so a band or basemat never ends in the middle of a
+ *   wide photo (Mason, 2026-12-16, on a 16:9 render: "We should never have the
+ *   overlay end in the middle of the photo"). On a photo taller than the design
+ *   this is the same as fitting the whole design. On a wider one the pieces
+ *   grow, and the top and bottom pieces close in on each other; if they would
+ *   collide or leave the photo, the scale backs off to the largest that keeps
+ *   every piece apart and inside, never below the scale at which the whole
+ *   design fits (where pieces cannot collide, pieces.ts).
  * - Each piece keeps its distance (scaled) from the edge it hugs; a centered
  *   piece keeps its offset from the photo's center.
  *
@@ -178,33 +182,73 @@ export function overlayLayers(input: {
   const png = usePortrait ? input.portraitPng! : input.png;
   const pieces = (usePortrait ? input.portraitPieces : input.pieces) ?? [];
   const source = usePortrait ? "portrait" : "main";
-  const s = Math.min(pw / png.width, ph / png.height);
+  const layout = (s: number): OverlayLayer[] =>
+    pieces.map((p, piece) => {
+      const width = p.width * s;
+      const height = p.height * s;
+      const left =
+        p.col === "left"
+          ? p.x * s
+          : p.col === "right"
+            ? pw - (png.width - p.x) * s
+            : pw / 2 + (p.x - png.width / 2) * s;
+      const top =
+        p.row === "top"
+          ? p.y * s
+          : p.row === "bottom"
+            ? ph - (png.height - p.y) * s
+            : ph / 2 + (p.y - png.height / 2) * s;
+      return {
+        source,
+        left,
+        top,
+        width,
+        height,
+        crop: { x: p.x, y: p.y, width: p.width, height: p.height },
+        piece,
+      };
+    });
 
-  return pieces.map((p, piece) => {
-    const width = p.width * s;
-    const height = p.height * s;
-    const left =
-      p.col === "left"
-        ? p.x * s
-        : p.col === "right"
-          ? pw - (png.width - p.x) * s
-          : pw / 2 + (p.x - png.width / 2) * s;
-    const top =
-      p.row === "top"
-        ? p.y * s
-        : p.row === "bottom"
-          ? ph - (png.height - p.y) * s
-          : ph / 2 + (p.y - png.height / 2) * s;
-    return {
-      source,
-      left,
-      top,
-      width,
-      height,
-      crop: { x: p.x, y: p.y, width: p.width, height: p.height },
-      piece,
-    };
-  });
+  const fits = Math.min(pw / png.width, ph / png.height);
+  const fullWidth = pw / png.width;
+  if (fullWidth <= fits) return layout(fullWidth);
+  // How far apart each pair must stay: the gap it has when the whole design
+  // fits, up to 3% of the photo's height. So a backed-off panorama keeps a
+  // visible gap between its corner branch and bottom band rather than
+  // stopping where they touch (review, 2026-12-16); pieces that sit close in
+  // the design may stay as close as they were.
+  const atFit = layout(fits);
+  const tol = 1e-6 * Math.max(pw, ph); // floating-point only, never a real overlap
+  const need = atFit.map((a, i) => atFit.map((b, j) => (i < j ? Math.min(gapBetween(a, b), 0.03 * ph) : 0)));
+  const ok = (layers: OverlayLayer[]) => {
+    for (const a of layers) {
+      if (a.top < -tol || a.top + a.height > ph + tol) return false;
+    }
+    for (let i = 0; i < layers.length; i++) {
+      for (let j = i + 1; j < layers.length; j++) {
+        if (gapBetween(layers[i], layers[j]) < need[i][j] - tol) return false;
+      }
+    }
+    return true;
+  };
+  if (ok(layout(fullWidth))) return layout(fullWidth);
+  // Largest scale in [fits, fullWidth] that passes; `lo` only ever holds the
+  // fit scale or a scale that passed, so the answer is always valid.
+  let lo = fits;
+  let hi = fullWidth;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (ok(layout(mid))) lo = mid;
+    else hi = mid;
+  }
+  return layout(lo);
+}
+
+/** Clear space between two boxes: positive apart, zero touching, negative overlapping. */
+function gapBetween(a: OverlayPlacement, b: OverlayPlacement): number {
+  const gapX = Math.max(b.left - (a.left + a.width), a.left - (b.left + b.width));
+  const gapY = Math.max(b.top - (a.top + a.height), a.top - (b.top + b.height));
+  return Math.max(gapX, gapY);
 }
 
 /**
