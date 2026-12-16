@@ -3,6 +3,7 @@
  * No sharp here, so request routes can import it cheaply.
  */
 import { createHash } from "node:crypto";
+import { PIECES_VERSION } from "./pieces";
 import {
   normalizeOverlaySettings,
   overlayPngKey,
@@ -35,7 +36,14 @@ export function overlayHash(eventId: string, s: OverlaySettings): string {
     mode: s.mode,
     // Only what changes the pixels: a frame ignores the anchor, and a band
     // reads only its edge (tl, t and tr all draw the same top band).
-    anchor: s.mode === "frame" ? null : s.mode === "band" ? bandEdge(s.anchor) : s.anchor,
+    // Split ignores the anchor: every piece is pinned where the design puts it.
+    anchor:
+      s.mode === "frame" || s.mode === "split" ? null : s.mode === "band" ? bandEdge(s.anchor) : s.anchor,
+    // Split's pieces come from the PNG's bytes (fixed per key) and the detector,
+    // so a new detector must make a new look. ONLY for split: `undefined` is
+    // dropped by JSON.stringify, so every frame/band/logo look keeps the hash
+    // it had before split existed (a `null` here re-rendered every live look).
+    pieces: s.mode === "split" ? PIECES_VERSION : undefined,
     sizePct: logo ? s.sizePct : null,
     marginPct: logo ? s.marginPct : null,
     opacityPct: s.opacityPct,

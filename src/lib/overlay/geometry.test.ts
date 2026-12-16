@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { placeOverlay, placementAsPercent, shapeOf } from "./geometry";
+import { overlayLayers, placeOverlay, placementAsPercent, shapeOf } from "./geometry";
+import type { OverlayPiece } from "./pieces";
 
 // The Davis Wright Tremaine holiday frame: 1536×1024, transparent above a
 // script band along the bottom quarter.
@@ -100,5 +101,87 @@ describe("placementAsPercent", () => {
     const pct = placementAsPercent(p, 4000, 6000);
     expect(pct.width).toBe(100);
     expect(pct.top + pct.height).toBeCloseTo(100);
+  });
+});
+
+describe("overlayLayers: split", () => {
+  // The second DWT design, as the detector cuts it: a branch in the top-right
+  // corner, and the bottom (left branch, logo, title, swoosh) as one piece.
+  const pieces: OverlayPiece[] = [
+    { x: 1112, y: 0, width: 424, height: 320, col: "right", row: "top" },
+    { x: 0, y: 596, width: 1520, height: 428, col: "center", row: "bottom" },
+  ];
+  const split = { ...base, mode: "split" as const, anchor: "b" as const, pieces };
+  const scaleOf = (l: { width: number; crop: { width: number } | null }) => l.width / l.crop!.width;
+  const area = (ls: { width: number; height: number }[]) => ls.reduce((n, l) => n + l.width * l.height, 0);
+
+  it("reproduces the design exactly on a photo its own shape", () => {
+    const ls = overlayLayers({ ...split, photoWidth: 6000, photoHeight: 4000 });
+    const s = 6000 / 1536;
+    ls.forEach((l, i) => {
+      expect(l.left).toBeCloseTo(pieces[i].x * s);
+      expect(l.top).toBeCloseTo(pieces[i].y * s);
+      expect(l.width).toBeCloseTo(pieces[i].width * s);
+    });
+  });
+
+  it("draws every piece at ONE scale, so the corner branches match, on every shape", () => {
+    for (const [w, h] of [[6000, 4000], [4000, 6000], [6000, 3375], [4000, 4000], [1200, 6000]]) {
+      const ls = overlayLayers({ ...split, photoWidth: w, photoHeight: h });
+      expect(ls).toHaveLength(2);
+      expect(scaleOf(ls[0])).toBeCloseTo(scaleOf(ls[1]), 9);
+      expect(scaleOf(ls[0])).toBeCloseTo(Math.min(w / 1536, h / 1024), 9);
+    }
+  });
+
+  it("on a vertical photo: keeps every horizontal place, pins the top piece up and the bottom down", () => {
+    const ls = overlayLayers({ ...split, photoWidth: 4000, photoHeight: 6000 });
+    const s = 4000 / 1536;
+    const [tr, bottom] = ls;
+    expect(tr.top).toBe(0);
+    expect(tr.left + tr.width).toBeCloseTo(4000);
+    expect(bottom.top + bottom.height).toBeCloseTo(6000);
+    expect(bottom.left).toBeCloseTo(0); // same horizontal place as the design
+    expect(bottom.height).toBeCloseTo(428 * s);
+  });
+
+  it("on a wide photo: corners stay in their corners, a centered piece stays centered", () => {
+    const ls = overlayLayers({ ...split, photoWidth: 6000, photoHeight: 3375 });
+    const [tr, bottom] = ls;
+    expect(tr.top).toBe(0);
+    expect(tr.left + tr.width).toBeCloseTo(6000);
+    expect(bottom.top + bottom.height).toBeCloseTo(3375);
+    // The piece's center keeps its offset from the design's center (-8 px there).
+    const s = 3375 / 1024;
+    expect(bottom.left + bottom.width / 2).toBeCloseTo(3000 + (760 - 768) * s);
+  });
+
+  it("never covers more of a photo than the design covers of its own shape", () => {
+    const own = area(overlayLayers({ ...split, photoWidth: 1536, photoHeight: 1024 })) / (1536 * 1024);
+    for (const [w, h] of [[4000, 6000], [6000, 3375], [4000, 4000], [9000, 3000]]) {
+      const share = area(overlayLayers({ ...split, photoWidth: w, photoHeight: h })) / (w * h);
+      expect(share).toBeLessThanOrEqual(own + 1e-9);
+    }
+  });
+
+  it("draws nothing until the pieces are known, never the whole design out of place", () => {
+    expect(overlayLayers({ ...split, pieces: null, photoWidth: 4000, photoHeight: 6000 })).toEqual([]);
+  });
+
+  it("cuts a vertical photo from the vertical design's own pieces", () => {
+    const portraitPng = { width: 1024, height: 1536 };
+    const portraitPieces: OverlayPiece[] = [{ x: 0, y: 1300, width: 1024, height: 236, col: "center", row: "bottom" }];
+    const ls = overlayLayers({ ...split, portraitPng, portraitPieces, photoWidth: 4000, photoHeight: 6000 });
+    expect(ls).toHaveLength(1);
+    expect(ls[0].source).toBe("portrait");
+    expect(ls[0].crop).toEqual({ x: 0, y: 1300, width: 1024, height: 236 });
+  });
+
+  it("leaves frame, band and logo as one whole-design layer", () => {
+    for (const mode of ["frame", "band", "logo"] as const) {
+      const input = { ...base, mode, anchor: "b" as const, photoWidth: 4000, photoHeight: 6000 };
+      const ls = overlayLayers({ ...input, pieces });
+      expect(ls).toEqual([{ ...placeOverlay(input), crop: null }]);
+    }
   });
 });

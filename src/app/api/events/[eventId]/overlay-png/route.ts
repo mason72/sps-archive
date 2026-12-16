@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthUser } from "@/lib/auth/helpers";
 import { getPresignedUploadUrl, getPresignedDownloadUrl } from "@/lib/r2/client";
 import { reportSystemError } from "@/lib/monitoring/report";
+import { loadOverlayPng, OverlayPngUnusable } from "@/lib/overlay/render";
 import {
   OVERLAY_EXTENSIONS,
   OVERLAY_MAX_BYTES,
@@ -94,7 +95,24 @@ export async function GET(
       return NextResponse.json({ error: "Invalid key" }, { status: 400 });
     }
     const url = await getPresignedDownloadUrl(key, 3600);
-    return NextResponse.json({ url });
+    if (request.nextUrl.searchParams.get("pieces") !== "1") {
+      return NextResponse.json({ url });
+    }
+    // Split mode's preview: the pieces from the renderer's own loader, so the
+    // preview cuts the design exactly where the photos will.
+    // The design's REAL size travels with its pieces: the pieces are in real
+    // pixels, and the stored size is only what the browser reported at upload.
+    // A failure keeps the URL (the panel still shows the image) and says why.
+    try {
+      const png = await loadOverlayPng(key, { pieces: true, cuts: false });
+      return NextResponse.json({ url, pieces: png.pieces, width: png.width, height: png.height });
+    } catch (err) {
+      if (err instanceof OverlayPngUnusable) {
+        return NextResponse.json({ url, pieces: null, piecesError: "unreadable" });
+      }
+      await reportSystemError("overlay-png.pieces", err, { eventId });
+      return NextResponse.json({ url, pieces: null, piecesError: "retry" });
+    }
   } catch (error) {
     await reportSystemError("overlay-png.view", error, { eventId: eventIdForReport });
     return NextResponse.json({ error: "Failed" }, { status: 500 });
