@@ -1124,6 +1124,17 @@ failed row CLAIMS `alerted_at` before emailing the owner once (`bounce-alert.ts`
 `/events/<id>/share#sent`). The signature check is in `resend-signature.ts`, kept apart because
 `deliveries.ts` is bundled for the browser (a client import of `node:crypto` broke the bundle).
 
+**Where the alert goes** (2026-12-16, migration 111): `user_profiles.alert_email`, set in Account
+Settings > Profile > "Delivery Alerts"; blank (NULL) means the sign-in email. `alertRecipient()`
+decides, and a failed profile read falls back to the sign-in email (reported, never dropped). If
+Resend refuses or times out on the chosen address, the alert is re-sent to the sign-in email
+(`emails.bounce-alert.chosen-address` is reported), so a bad address costs a duplicate, never the
+alert. A typo that Resend accepts still goes to the typo; nothing tracks the alert's own delivery. Why:
+the studio account signs in as info@, an inbox nobody watches, so its alerts went unread.
+`normalizeAlertEmail()` is the one shape rule, shared by the screen, `PATCH /api/account` (400 on a
+bad address) and the column's CHECK constraint. Owner-only: RLS lets a user read only their own
+profile, and every public `user_profiles` read names its columns.
+
 **Reading**: `GET /api/events/[eventId]/emails` adds `deliveries` per send (sends before 108 get
 `status: "legacy"`, shown as plain "Sent"); `GET .../emails/[sendId]` returns the archived HTML,
 shown in a `sandbox=""` iframe. UI in `src/components/email/SentHistory.tsx`: the Share page's

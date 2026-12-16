@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import type { UserProfile, Branding } from "@/types/user-profile";
 import { DEFAULT_BRANDING } from "@/types/user-profile";
+import { normalizeAlertEmail } from "@/lib/email/deliveries";
 import { SettingsPanelSkeleton } from "@/components/ui/Skeleton";
 
 type Tab = "profile" | "branding" | "billing";
@@ -49,6 +50,8 @@ export default function AccountPage() {
   const [website, setWebsite] = useState("");
   const [phone, setPhone] = useState("");
   const [location, setLocation] = useState("");
+  /** Where "Didn't arrive" bounce alerts go; blank = the sign-in email. */
+  const [alertEmail, setAlertEmail] = useState("");
   const [branding, setBranding] = useState<Branding>(DEFAULT_BRANDING);
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [isUploadingLogo, setIsUploadingLogo] = useState(false);
@@ -91,6 +94,7 @@ export default function AccountPage() {
         setWebsite(p.website || "");
         setPhone(p.phone || "");
         setLocation(p.location || "");
+        setAlertEmail(p.alertEmail || "");
         setBranding({ ...DEFAULT_BRANDING, ...p.branding });
         setLogoUrl(p.logoUrl || null);
       } catch (err) {
@@ -102,6 +106,10 @@ export default function AccountPage() {
   }, []);
 
   const handleSave = useCallback(async () => {
+    if (!normalizeAlertEmail(alertEmail).ok) {
+      toast.error("That alert email doesn't look like an email address.");
+      return;
+    }
     setIsSaving(true);
     try {
       const res = await fetch("/api/account", {
@@ -114,20 +122,24 @@ export default function AccountPage() {
           website,
           phone,
           location,
+          alertEmail,
           branding,
         }),
       });
-      if (!res.ok) throw new Error("Save failed");
+      if (!res.ok) {
+        const reason = (await res.json().catch(() => null))?.error;
+        throw new Error(typeof reason === "string" ? reason : "Failed to save");
+      }
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
       toast.success("Profile saved");
     } catch (err) {
       console.error("Save profile failed:", err);
-      toast.error("Failed to save");
+      toast.error(err instanceof Error ? err.message : "Failed to save");
     } finally {
       setIsSaving(false);
     }
-  }, [displayName, businessName, bio, website, phone, location, branding]);
+  }, [displayName, businessName, bio, website, phone, location, alertEmail, branding]);
 
   if (!user) return null;
 
@@ -235,6 +247,15 @@ export default function AccountPage() {
                     placeholder="City, State"
                   />
                 </div>
+
+                <FormField
+                  label="Delivery Alerts"
+                  type="email"
+                  value={alertEmail}
+                  onChange={setAlertEmail}
+                  placeholder={profile?.email ?? "you@example.com"}
+                  hint={`When a gallery email doesn't reach someone, we tell you here. Leave blank to use ${profile?.email ?? "your sign-in email"}.`}
+                />
               </div>
             )}
 
@@ -532,12 +553,17 @@ function FormField({
   onChange,
   placeholder,
   multiline,
+  type = "text",
+  hint,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   multiline?: boolean;
+  type?: "text" | "email";
+  /** One quiet line under the field saying what it is for. */
+  hint?: string;
 }) {
   const id = label.toLowerCase().replace(/\s+/g, "-");
   return (
@@ -555,12 +581,18 @@ function FormField({
       ) : (
         <input
           id={id}
-          type="text"
+          type={type}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
+          aria-describedby={hint ? `${id}-hint` : undefined}
           className="w-full text-[14px] text-stone-900 placeholder:text-stone-300 bg-transparent border-b border-stone-200 focus:border-stone-900 outline-none py-2 transition-colors"
         />
+      )}
+      {hint && (
+        <p id={`${id}-hint`} className="mt-2 text-[12px] text-stone-400">
+          {hint}
+        </p>
       )}
     </div>
   );

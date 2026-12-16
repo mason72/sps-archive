@@ -3,6 +3,7 @@ import { getAuthUser } from "@/lib/auth/helpers";
 import { getPresignedDownloadUrl } from "@/lib/r2/client";
 import type { Branding } from "@/types/user-profile";
 import { DEFAULT_BRANDING } from "@/types/user-profile";
+import { normalizeAlertEmail } from "@/lib/email/deliveries";
 
 interface ProfileRow {
   user_id: string;
@@ -15,6 +16,7 @@ interface ProfileRow {
   location: string | null;
   branding: Record<string, unknown>;
   gallery_defaults: Record<string, unknown>;
+  alert_email: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -76,6 +78,7 @@ export async function GET() {
         location: profile.location,
         branding,
         galleryDefaults: profile.gallery_defaults || {},
+        alertEmail: profile.alert_email ?? null,
         createdAt: profile.created_at,
         updatedAt: profile.updated_at,
       },
@@ -111,6 +114,16 @@ export async function PATCH(request: NextRequest) {
     if (body.website !== undefined) updates.website = body.website;
     if (body.phone !== undefined) updates.phone = body.phone;
     if (body.location !== undefined) updates.location = body.location;
+    // Where bounce alerts go. Blank = the sign-in email (null). Checked here
+    // with the same rule as the column's constraint, so a typo is a clear
+    // 400 instead of a database error.
+    if (body.alertEmail !== undefined) {
+      const alert = normalizeAlertEmail(body.alertEmail);
+      if (!alert.ok) {
+        return NextResponse.json({ error: "That alert email doesn't look like an email address." }, { status: 400 });
+      }
+      updates.alert_email = alert.value;
+    }
 
     // Branding: deep merge with existing
     if (body.branding !== undefined) {
@@ -149,6 +162,11 @@ export async function PATCH(request: NextRequest) {
       .select()
       .single();
 
+    // The alert address's CHECK (migration 111) is the backstop for the
+    // shape rule above; if it ever refuses, say what is wrong, not a 500.
+    if (error?.code === "23514" && String(error.message).includes("alert_email")) {
+      return NextResponse.json({ error: "That alert email doesn't look like an email address." }, { status: 400 });
+    }
     if (error) throw error;
 
     return NextResponse.json({ profile: data });

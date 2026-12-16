@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createHmac } from "node:crypto";
 import {
   DELIVERY_TAG,
+  alertRecipient,
+  normalizeAlertEmail,
   deliveryIdFromTags,
   nextStatus,
   statusFromEventType,
@@ -100,5 +102,34 @@ describe("verifyResendSignature", () => {
       verifyResendSignature({ secret, id, timestamp, signature: `v1,${good}`, body, nowMs: nowMs + 10 * 60_000 })
     ).toBe(false);
     expect(verifyResendSignature({ secret, id, timestamp, signature: `v2,${good}`, body, nowMs })).toBe(false);
+  });
+});
+
+describe("the account's alert address", () => {
+  it("blank means 'use my sign-in email', stored as null", () => {
+    expect(normalizeAlertEmail("")).toEqual({ ok: true, value: null });
+    expect(normalizeAlertEmail("   ")).toEqual({ ok: true, value: null });
+    expect(normalizeAlertEmail(null)).toEqual({ ok: true, value: null });
+    expect(normalizeAlertEmail(undefined)).toEqual({ ok: true, value: null });
+  });
+
+  it("keeps a real address, trimmed, and refuses anything else", () => {
+    expect(normalizeAlertEmail("  me@studio.com ")).toEqual({ ok: true, value: "me@studio.com" });
+    for (const bad of [
+      "me", "me@", "@studio.com", "me@studio", "me @studio.com", "a@b.c d", "a@..com", "a@studio.", "me@studio.com>",
+      "Mason <me@studio.com>", "a,b@studio.com", 42, {},
+    ]) {
+      expect(normalizeAlertEmail(bad)).toEqual({ ok: false });
+    }
+    expect(normalizeAlertEmail(`${"a".repeat(250)}@b.co`)).toEqual({ ok: false });
+  });
+
+  it("the alert goes to the alert address when set, else the sign-in email", () => {
+    expect(alertRecipient("me@studio.com", "info@studio.com")).toBe("me@studio.com");
+    expect(alertRecipient(null, "info@studio.com")).toBe("info@studio.com");
+    expect(alertRecipient("", "info@studio.com")).toBe("info@studio.com");
+    // A malformed stored value can never send the alert nowhere.
+    expect(alertRecipient("not an email", "info@studio.com")).toBe("info@studio.com");
+    expect(alertRecipient(null, null)).toBeNull();
   });
 });

@@ -7,6 +7,8 @@
 
 export interface UserProfile {
   userId: string;
+  /** The account's sign-in email (under act-as, the TARGET account's). */
+  email?: string | null;
   displayName: string | null;
   businessName: string | null;
   bio: string | null;
@@ -16,6 +18,8 @@ export interface UserProfile {
   location: string | null;
   branding: Branding;
   galleryDefaults: Record<string, unknown>;
+  /** Where bounce alerts go; null = the sign-in email (migration 111). */
+  alertEmail: string | null;
   createdAt: string;
   updatedAt: string;
 }
