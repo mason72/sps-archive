@@ -24,7 +24,7 @@ const PERSISTENT_MAX_AGE = 60 * 60 * 24 * 400;
  * Public app routes (no auth required):
  *   /, /login, /signup, /signup/confirm, /forgot-password, /reset-password,
  *   /auth/callback, /gallery/*, /api/gallery/*, /recap/*, /api/recap/*, /api/inngest,
- *   /api/stripe/webhook, /api/site/*,
+ *   /api/stripe/webhook, /api/webhooks/resend (Svix-signed), /api/site/*,
  *   /api/waitlist, /api/guest-list/* (token-authenticated), /dev/*,
  *   /api/integrations/scout/* (X-Scout-Key-authenticated),
  *   /api/integrations/books/* (X-Books-Key-authenticated)
@@ -157,6 +157,8 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/api/recap/") ||
     pathname.startsWith("/api/inngest") ||
     pathname.startsWith("/api/stripe/webhook") ||
+    // Resend delivery events; the Svix signature is checked in the route.
+    pathname === "/api/webhooks/resend" ||
     // NOTHING under /api/sps is public any more.
     //
     // It used to be all of it, for the push-import lane. Then just the

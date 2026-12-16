@@ -442,6 +442,53 @@ export type Database = {
         }
         Relationships: []
       }
+      email_send_recipients: {
+        Row: {
+          alerted_at: string | null
+          created_at: string
+          detail: string | null
+          email: string
+          id: string
+          resend_id: string | null
+          send_id: string
+          status: string
+          status_at: string
+          user_id: string
+        }
+        Insert: {
+          alerted_at?: string | null
+          created_at?: string
+          detail?: string | null
+          email: string
+          id?: string
+          resend_id?: string | null
+          send_id: string
+          status?: string
+          status_at?: string
+          user_id: string
+        }
+        Update: {
+          alerted_at?: string | null
+          created_at?: string
+          detail?: string | null
+          email?: string
+          id?: string
+          resend_id?: string | null
+          send_id?: string
+          status?: string
+          status_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "email_send_recipients_send_id_fkey"
+            columns: ["send_id"]
+            isOneToOne: false
+            referencedRelation: "email_sends"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       email_sends: {
         Row: {
           body_html: string
