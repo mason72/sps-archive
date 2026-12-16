@@ -1060,6 +1060,41 @@ query, a slug, the guest key or the label); a new share writes the same
 
 ---
 
+## 9d. Photo overlay (built 2026-12-15, migrations 109 + 110)
+
+A gallery can put a PNG over every photo guests get: a holiday frame, a band along one edge, or a logo. Built for Davis Wright Tremaine's holiday party (a "Happy Holidays" band along the bottom). Settings live in `events.settings.overlay`; the owner sets them in **Design > Overlay**.
+
+**Modes** (`src/lib/overlay/geometry.ts`, `placeOverlay`, shared by the live preview and the renderer):
+- `frame`: the PNG covers the whole photo.
+- `band`: full width at the PNG's own aspect, pinned to the top or bottom edge. SPS has no such mode, and its frame modes stretch a bottom band on vertical photos, which is why this one exists.
+- `logo`: a size (% of the shorter side) in one of nine positions, with a margin.
+- All modes: opacity, and an optional second PNG for vertical photos.
+
+**Originals are never touched.** While the overlay is live, guests get branded COPIES that the Inngest `overlay-render` job writes to `events/<event>/branded/<hash>/{full,lg,md}/<image>.jpg` (full is JPEG q90 4:4:4, the guest's download; lg 800 and md 400 are the grid sizes). The owner's own editor downloads stay originals.
+
+**The hash** (`overlayHash`, `state.ts`) names one look: render version, event, mode, the anchor where it matters (a band reads only its edge), size and margin for a logo, opacity, PNG keys. It leaves out `enabled`, so switching off and on re-uses copies. Bump `OVERLAY_RENDER_VERSION` when the renderer's output changes.
+
+**Two columns on `images`:**
+- `overlay_hash` (109): the look whose copy exists. NULL means no copy, and the photo is HELD BACK from guests while the overlay is live. Any valid hash is served, so after a settings change a guest keeps the previous look until the new copy lands.
+- `overlay_failed_hash` (110): the look the job gave up on (failed twice, or the overlay image is unusable). It stops the photo counting as work, so a busy gallery cannot keep re-firing a doomed job. It never touches `overlay_hash`, so the photo keeps its previous copy. A new look retries automatically; the panel's **Retry** clears it.
+
+**Fail closed, one rule** (`serve.ts`, `overlayServeFor`): live and a copy exists, serve the copy; live and no copy, serve nothing; off, serve as is; videos are never framed. Every guest surface goes through it: the gallery payload and owner preview, single downloads and the ZIP (`download-core.ts`, whose ZIP cache key includes the keys while live), the favorites-digest thumbnail (`fav-thumb`), and the recap page (`guest-thumbs.ts`). A failed read of the event THROWS; it never reads as "no overlay". A PNG key that fails the folder pin (`pinnedOverlayKey`) makes the overlay `broken`: still live, so guests get only copies already made and nothing renders. It never reads as "off", which would hand out clean originals.
+
+**Jobs** (`src/lib/inngest/functions.ts`):
+- `overlay-render`: debounced 10 s per event, 8-minute budget, re-fires itself while photos remain and it made progress. Triggered by an overlay settings change (events PATCH), a photo finishing processing in a live gallery, a photo move, and the gallery payload or Design panel when a photo is owed its copy. `onFailure` reports killed runs (`overlay.render-run`).
+- `overlay-cleanup`: debounced 1 h (12 h ceiling) per event, after a look completes or photos leave a gallery. It deletes copies no row in that event names, never the look in force for a photo still in the gallery, and never anything under an hour old.
+- Both share ONE concurrency lane per Inngest environment (`OVERLAY_LANE`), so cleanup never reads rows half-way through a render. That also keeps the overlay to one of the free plan's 5 concurrent steps.
+
+**Duplicate and move.** Duplicating a gallery copies the overlay PNG into the new gallery's branding folder (`overlayForDuplicate`); if the copy fails, the overlay is switched off. Moving photos (`images/transfer`) clears both columns, renders in the target and queues cleanup in the source.
+
+**Design panel** (`src/components/settings/OverlayTab.tsx`): switch, PNG picker (warns when a frame or band PNG is less than 5% transparent), live preview on three of the gallery's own photos (one per shape), placement controls, and a status line polled from `GET /api/events/<id>/overlay-status`: progress, "N could not be framed" with Retry, and a red line when the image is gone or belongs to another gallery.
+
+**Covers stay clean, by decision (Mason, 2026-12-15):** the cover hero, mosaic cover, email cover and link-preview (OG) image use the clean photo while an overlay is live. The band is drawn for a whole photo, and in a hero cropped to a strip it is cut in half or lands mid-frame. The accepted cost: the one cover photo can be saved clean, full size, from the hero.
+
+**Cost:** branded copies roughly double a gallery's R2 storage while live (estimate: full copies at q90 measured 4.6-4.7 MB against 5.0-5.6 MB originals on two DWT-sized frames). Render time measured 1.6-4.0 s per photo on a Mac including download; on Vercel, unmeasured.
+
+**Verify:** unit tests in `src/lib/overlay/*.test.ts` (real sharp for the renderer). End-to-end on a preview, 2026-12-15, with a throwaway gallery: guest grid, lightbox, single download and ZIP all branded; originals byte-identical (sha256) before and after; a photo given up on held back from guests and not re-triggering; a broken or missing PNG keeping the previous look with nothing clean.
+
 ## 10. Design System
 
 - **Fonts:** `font-brand` (Libre Baskerville — wordmark only), `font-editorial` (Playfair Display — headlines), `font-sans` (Inter — body).

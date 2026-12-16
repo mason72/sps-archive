@@ -41,6 +41,7 @@ const KIND_LABEL: Record<UsageKind, string> = {
   video_process: "video",
   zip_build: "ZIP",
   cover_raster: "cover",
+  overlay_render: "overlay",
   email_send: "email",
 };
 

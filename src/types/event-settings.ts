@@ -1,3 +1,5 @@
+import type { OverlaySettings } from "@/lib/overlay/settings";
+
 export type TitlePosition = "above" | "over" | "below";
 export type TitleAlignment = "left" | "center" | "right";
 export type TitleVertical = "top" | "center" | "bottom";
@@ -335,6 +337,8 @@ export interface EventSettings {
     smartStacks?: boolean;
   };
   sharing: SharingSettings;
+  /** Photo overlay (frame, band or logo) on guest copies; src/lib/overlay/settings.ts. */
+  overlay?: OverlaySettings;
 }
 
 export const DEFAULT_SHARING_SETTINGS: SharingSettings = {

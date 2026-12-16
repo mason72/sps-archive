@@ -86,12 +86,14 @@ export async function purgeEventAssets(db: Db, assets: EventAssets): Promise<Pur
 /**
  * The folders an event owns outright, never shared with another event:
  * `branding/` (logo keys are pinned per event by `pinnedCoverLogoKey`),
- * `covers/` (the raster key is derived from the event id, never stored) and
- * `attachments/` (the guest list, PII; pinned by `readGuestList`). Because
+ * `covers/` (the raster key is derived from the event id, never stored),
+ * `attachments/` (the guest list, PII; pinned by `readGuestList`) and
+ * `branded/` (overlay copies; the render hash includes the event id, so a
+ * photo merged into another event is re-rendered under THAT event). Because
  * every reader ignores a key outside its own event's folder, deleting these
  * wholesale cannot break another event. Images are NOT in this list.
  */
-export const EVENT_OWNED_FOLDERS = ["branding", "covers", "attachments"] as const;
+export const EVENT_OWNED_FOLDERS = ["branding", "covers", "attachments", "branded"] as const;
 
 export async function purgeEventOwnedFiles(eventId: string): Promise<{ deleted: number; failedKeys: string[] }> {
   let deleted = 0;
