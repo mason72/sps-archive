@@ -6,7 +6,7 @@
  * renderer uses, on three of the gallery's own photos (a horizontal, a
  * vertical, and a third shape), so what is shown here is what guests get.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -59,7 +59,7 @@ export function OverlayTab({
 }) {
   const mainUrl = usePngUrl(eventId, overlay.png?.key);
   const portraitUrl = usePngUrl(eventId, overlay.portraitPng?.key);
-  const status = useOverlayStatus(eventId, overlay);
+  const { status, retry } = useOverlayStatus(eventId, overlay);
 
   return (
     <div>
@@ -106,7 +106,7 @@ export function OverlayTab({
           <>
             <OverlayPreview overlay={overlay} mainUrl={mainUrl} portraitUrl={portraitUrl} images={images} />
 
-            {overlay.enabled && status && <StatusLine status={status} />}
+            {overlay.enabled && status && <StatusLine status={status} onRetry={retry} />}
 
             <div>
               <Seg<OverlayMode>
@@ -292,11 +292,26 @@ interface OverlayStatus {
   total?: number;
   current?: number;
   missing?: number;
+  /** Photos the job gave up on for this look. */
+  failed?: number;
+  /** The saved image is not this gallery's (e.g. carried over by a duplicate). */
+  broken?: boolean;
+  /** The saved image is gone from storage. */
+  pngMissing?: boolean;
+}
+
+/** Nothing left for the job to do: every photo is framed or given up on. */
+function settled(s: OverlayStatus | null): boolean {
+  if (!s?.live) return false;
+  if (s.broken || s.pngMissing) return true;
+  return (s.current ?? 0) + (s.failed ?? 0) >= (s.total ?? 0);
 }
 
 /** Polls the render progress while the overlay is on and not finished. */
 function useOverlayStatus(eventId: string, overlay: OverlaySettings) {
   const [status, setStatus] = useState<OverlayStatus | null>(null);
+  // Bumped by Retry, so the poll restarts at the fast pace at once.
+  const [nudge, setNudge] = useState(0);
   // Re-read whenever the look changes (the settings save is debounced, so
   // the first read may still see the previous look; the poll catches up).
   const lookKey = JSON.stringify({ ...overlay, enabled: undefined });
@@ -313,30 +328,63 @@ function useOverlayStatus(eventId: string, overlay: OverlaySettings) {
         const data = res.ok ? ((await res.json()) as OverlayStatus) : null;
         if (cancelled) return;
         if (data) setStatus(data);
-        const done = data?.live && data.total === data.current;
-        timer = setTimeout(tick, done ? 30_000 : 4_000);
+        timer = setTimeout(tick, settled(data) ? 30_000 : 4_000);
       } catch {
         if (!cancelled) timer = setTimeout(tick, 10_000);
       }
     };
-    timer = setTimeout(tick, 1_200);
+    timer = setTimeout(tick, nudge ? 600 : 1_200);
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [eventId, overlay.enabled, overlay.png, lookKey]);
-  return status;
+  }, [eventId, overlay.enabled, overlay.png, lookKey, nudge]);
+
+  const retry = useCallback(async () => {
+    const res = await fetch(`/api/events/${eventId}/overlay-status`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ retry: true }),
+    });
+    if (res.ok) setNudge((n) => n + 1);
+    return res.ok;
+  }, [eventId]);
+
+  return { status, retry };
 }
 
-function StatusLine({ status }: { status: OverlayStatus }) {
-  if (!status.live || status.total == null || status.current == null) return null;
-  const { total, current, missing = 0 } = status;
-  const done = current >= total;
+function StatusLine({ status, onRetry }: { status: OverlayStatus; onRetry: () => Promise<boolean> }) {
+  const [retrying, setRetrying] = useState(false);
+  if (!status.live) return null;
+
+  if (status.broken || status.pngMissing) {
+    return (
+      <div className="border-t border-stone-100 pt-3">
+        <p className="text-[12px] font-medium text-red-700">
+          {status.broken
+            ? "This overlay image belongs to another gallery."
+            : "The overlay image is missing."}
+        </p>
+        <p className="mt-1 text-[11px] text-stone-500 leading-relaxed">
+          Upload it again to keep framing photos. Until then guests see only photos that
+          already have the overlay.
+        </p>
+      </div>
+    );
+  }
+
+  if (status.total == null || status.current == null) return null;
+  const { total, current, missing = 0, failed = 0 } = status;
+  const done = settled(status);
   return (
     <div className="border-t border-stone-100 pt-3">
       <div className="flex items-baseline justify-between text-[12px]">
         <span className="font-medium text-stone-700">
-          {done ? `All ${total.toLocaleString()} photos have the overlay` : "Adding the overlay"}
+          {!done
+            ? "Adding the overlay"
+            : failed === 0
+              ? `All ${total.toLocaleString()} photos have the overlay`
+              : `${current.toLocaleString()} of ${total.toLocaleString()} photos have the overlay`}
         </span>
         {!done && (
           <span className="text-stone-400 tabular-nums">
@@ -360,6 +408,26 @@ function StatusLine({ status }: { status: OverlayStatus }) {
             </p>
           )}
         </>
+      )}
+      {failed > 0 && (
+        <div className="mt-2 flex items-baseline justify-between gap-3">
+          <p className="text-[11px] text-red-700 leading-relaxed">
+            {failed.toLocaleString()} {failed === 1 ? "photo" : "photos"} could not be framed, so
+            guests do not see {failed === 1 ? "it" : "them"}.
+          </p>
+          <button
+            type="button"
+            disabled={retrying}
+            onClick={async () => {
+              setRetrying(true);
+              await onRetry();
+              setRetrying(false);
+            }}
+            className="shrink-0 text-[11px] font-medium text-stone-700 underline underline-offset-2 hover:text-stone-900 disabled:opacity-50 cursor-pointer"
+          >
+            {retrying ? "Retrying…" : "Retry"}
+          </button>
+        </div>
       )}
     </div>
   );

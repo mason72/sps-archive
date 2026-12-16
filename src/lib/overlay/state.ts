@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import {
   normalizeOverlaySettings,
+  overlayPngKey,
   sanitizeOverlayForEvent,
   type OverlaySettings,
 } from "./settings";
@@ -32,7 +33,9 @@ export function overlayHash(eventId: string, s: OverlaySettings): string {
     v: OVERLAY_RENDER_VERSION,
     eventId,
     mode: s.mode,
-    anchor: s.mode === "frame" ? null : s.anchor,
+    // Only what changes the pixels: a frame ignores the anchor, and a band
+    // reads only its edge (tl, t and tr all draw the same top band).
+    anchor: s.mode === "frame" ? null : s.mode === "band" ? bandEdge(s.anchor) : s.anchor,
     sizePct: logo ? s.sizePct : null,
     marginPct: logo ? s.marginPct : null,
     opacityPct: s.opacityPct,
@@ -42,8 +45,24 @@ export function overlayHash(eventId: string, s: OverlaySettings): string {
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 16);
 }
 
+/** The edge a band is pinned to; geometry.ts reads a middle anchor as bottom. */
+function bandEdge(anchor: string): "t" | "b" {
+  return anchor.startsWith("t") ? "t" : "b";
+}
+
 export function isOverlayHash(v: unknown): v is string {
   return typeof v === "string" && HASH_RE.test(v);
+}
+
+/**
+ * `images.overlay_hash` for a photo the job could not frame for this look
+ * (twice in a row, or because the overlay image itself is gone). Not a hash,
+ * so serve.ts holds the photo back; and not "behind", so nothing re-triggers
+ * the job for it. A new look (any settings change) is a new hash, so the
+ * photo is tried again then; the Design panel's Retry clears the marker.
+ */
+export function overlayFailedMarker(hash: string): string {
+  return `!${hash}`;
 }
 
 /**
@@ -63,16 +82,32 @@ export interface LiveOverlay {
   settings: OverlaySettings;
   /** The hash the job renders towards now. */
   hash: string;
+  /**
+   * Switched on with a PNG this event may not use (a key outside its own
+   * branding folder, e.g. copied in by a duplicate). Still live, so guests get
+   * only copies already made and nothing clean; the job renders nothing and
+   * the Design panel says the image must be uploaded again.
+   */
+  broken?: true;
 }
 
 /**
  * The overlay in force for this event, or null when guests get photos as
- * they are (switched off, or no PNG yet). Keys are pinned before use.
+ * they are (switched off, or no PNG chosen yet). Keys are pinned before use.
+ * Fails CLOSED: switched on with a PNG that fails the pin is `broken`, never
+ * "off", because "off" would hand guests the clean originals.
  */
 export function liveOverlay(eventId: string, eventSettings: unknown): LiveOverlay | null {
   const raw = (eventSettings as Record<string, unknown> | null | undefined)?.overlay;
-  const settings = sanitizeOverlayForEvent(eventId, normalizeOverlaySettings(raw));
-  if (!settings.enabled || !settings.png) return null;
+  const parsed = normalizeOverlaySettings(raw);
+  if (!parsed.enabled || !parsed.png) return null;
+  const settings = sanitizeOverlayForEvent(eventId, parsed);
+  // A vertical PNG that fails the pin breaks it too: vertical photos would
+  // otherwise quietly get the main PNG, which is not what the owner set.
+  const brokenPin = !settings.png || (!!parsed.portraitPng && !settings.portraitPng);
+  // The unpinned keys never leave this function: `settings` carries only what
+  // passed the pin, so nothing downstream can dereference the bad key.
+  if (brokenPin) return { settings, hash: overlayHash(eventId, parsed), broken: true };
   return { settings, hash: overlayHash(eventId, settings) };
 }
 
@@ -80,4 +115,47 @@ export function liveOverlay(eventId: string, eventSettings: unknown): LiveOverla
 export function brandedFilename(originalFilename: string): string {
   const base = originalFilename.replace(/\.[^./\\]+$/, "");
   return `${base || "photo"}.jpg`;
+}
+
+/**
+ * The overlay settings for a DUPLICATE of an event: the same look, with each
+ * PNG copied into the new event's own branding folder. A copy cannot keep a
+ * pointer into the original's folder (the pin would refuse it, and the
+ * overlay would sit "broken"). A PNG that will not copy is dropped and the
+ * overlay switched off, so the copy never starts out broken. `copy` is the
+ * R2 server-side copy, passed in so this stays testable without R2.
+ */
+export async function overlayForDuplicate(
+  fromEventId: string,
+  toEventId: string,
+  raw: unknown,
+  copy: (from: string, to: string, contentType: string) => Promise<void>
+): Promise<OverlaySettings | undefined> {
+  if (raw === undefined || raw === null) return undefined;
+  const parsed = normalizeOverlaySettings(raw);
+  const pinned = sanitizeOverlayForEvent(fromEventId, parsed);
+  const version = Date.now().toString(36);
+  const move = async (p: OverlaySettings["png"], suffix: string) => {
+    if (!p) return undefined;
+    const ext = p.key.split(".").pop() ?? "png";
+    const to = overlayPngKey(toEventId, ext, `${version}${suffix}`);
+    await copy(p.key, to, ext === "webp" ? "image/webp" : "image/png");
+    return { ...p, key: to };
+  };
+  const { png: _a, portraitPng: _b, ...rest } = parsed;
+  void _a;
+  void _b;
+  try {
+    const png = await move(pinned.png, "");
+    const portraitPng = await move(pinned.portraitPng, "p");
+    const lostOne = (!!parsed.png && !png) || (!!parsed.portraitPng && !portraitPng);
+    return {
+      ...rest,
+      enabled: rest.enabled && !lostOne,
+      ...(png ? { png } : {}),
+      ...(portraitPng ? { portraitPng } : {}),
+    };
+  } catch {
+    return { ...rest, enabled: false };
+  }
 }

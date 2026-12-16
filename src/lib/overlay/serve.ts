@@ -10,6 +10,8 @@
  * | live    | video                         | as it is: videos are not framed   |
  * | live    | has a branded copy (any hash) | that copy, the newest it has      |
  * | live    | no branded copy               | nothing yet ("withheld")          |
+ * | live    | marked failed for this look   | nothing ("withheld")              |
+ * | broken  | has a copy / none             | that copy / nothing               |
  *
  * "Any hash" is deliberate: after a settings change a guest keeps the previous
  * look until the new copy lands, instead of the photo vanishing mid-visit.
@@ -17,7 +19,13 @@
  * does not come through here).
  */
 import { getDisplayKey, getThumbnailKey, getWithheldDisplayKey } from "@/lib/r2/client";
-import { brandedFilename, brandedKey, isOverlayHash, type LiveOverlay } from "./state";
+import {
+  brandedFilename,
+  brandedKey,
+  isOverlayHash,
+  overlayFailedMarker,
+  type LiveOverlay,
+} from "./state";
 
 export type OverlayServe =
   | { kind: "plain" }
@@ -37,10 +45,18 @@ export function overlayServeFor(live: LiveOverlay | null, row: PhotoRow): Overla
     : { kind: "withheld" };
 }
 
-/** True when some photo lacks a copy of the CURRENT look: the render job has work. */
+/**
+ * True when some photo lacks a copy of the CURRENT look and the job could
+ * still make one: the render job has work. A photo marked as failed for this
+ * look, and a broken overlay, are not work, so a gallery that is visited
+ * often cannot keep re-firing a job that will only fail again.
+ */
 export function overlayNeedsRender(live: LiveOverlay | null, rows: PhotoRow[]): boolean {
-  if (!live) return false;
-  return rows.some((r) => r.media_type !== "video" && r.overlay_hash !== live.hash);
+  if (!live || live.broken) return false;
+  const failed = overlayFailedMarker(live.hash);
+  return rows.some(
+    (r) => r.media_type !== "video" && r.overlay_hash !== live.hash && r.overlay_hash !== failed
+  );
 }
 
 export interface PhotoKeys {

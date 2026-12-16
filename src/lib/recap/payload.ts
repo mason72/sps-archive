@@ -1,6 +1,7 @@
+import { guestThumbKeys } from "@/lib/overlay/guest-thumbs";
 import { createServiceClient } from "@/lib/supabase/server";
 import { isGalleryUnlocked } from "@/lib/gallery/password-cookie";
-import { getPresignedDownloadUrl, getThumbnailKey } from "@/lib/r2/client";
+import { getPresignedDownloadUrl } from "@/lib/r2/client";
 import { DEFAULT_BRANDING } from "@/types/user-profile";
 import { resolveShareImageScope, shareScopeIdFilter } from "@/lib/gallery/share-scope";
 import { isBooksGuestShare } from "@/lib/books-integration/marker";
@@ -250,15 +251,20 @@ export async function resolveRecap(
     pool = await fetchMosaicPool(event.id, share.section_id ?? undefined);
   }
   const leadRows = poolLeads(pool).slice(0, leadCount);
+  // Guest page: each frame is what that photo's gallery shows guests (its
+  // overlay copy when one is live; held back when it has none yet).
+  const leadKeys = await guestThumbKeys(supabase, leadRows);
   const leads: RecapLeadFrame[] = await Promise.all(
-    leadRows.map(async (t) => ({
-      id: t.id,
-      url: await getPresignedDownloadUrl(getThumbnailKey(t.r2_key, "thumb-md"), 3600),
-      width: t.width,
-      height: t.height,
-      focalX: t.focal_x,
-      focalY: t.focal_y,
-    }))
+    leadRows
+      .filter((t) => leadKeys.get(t.id))
+      .map(async (t) => ({
+        id: t.id,
+        url: await getPresignedDownloadUrl(leadKeys.get(t.id)!, 3600),
+        width: t.width,
+        height: t.height,
+        focalX: t.focal_x,
+        focalY: t.focal_y,
+      }))
   );
 
   // AI renders, in scope, spread evenly so the strip shows eight different looks.
@@ -293,10 +299,11 @@ export async function resolveRecap(
   const aiWant = Math.min(8, aiAll.length);
   const aiStep = aiWant ? Math.max(1, Math.floor(aiAll.length / aiWant)) : 1;
   const aiPicked = Array.from({ length: aiWant }, (_, i) => aiAll[i * aiStep]).filter(Boolean);
+  const aiKeys = await guestThumbKeys(supabase, aiPicked);
   const aiLeads: RecapLeadFrame[] = await Promise.all(
-    aiPicked.map(async (t) => ({
+    aiPicked.filter((t) => aiKeys.get(t.id)).map(async (t) => ({
       id: t.id,
-      url: await getPresignedDownloadUrl(getThumbnailKey(t.r2_key, "thumb-md"), 3600),
+      url: await getPresignedDownloadUrl(aiKeys.get(t.id)!, 3600),
       width: t.width,
       height: t.height,
       focalX: t.focal_x,

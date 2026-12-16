@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { brandDownloads, guestPhotoKeys, overlayNeedsRender, overlayServeFor } from "./serve";
-import { brandedFilename, brandedKey, liveOverlay, overlayHash } from "./state";
-import { normalizeOverlaySettings, overlayIsLive, pinnedOverlayKey, sanitizeOverlayForEvent } from "./settings";
+import { brandedFilename, brandedKey, liveOverlay, overlayFailedMarker, overlayForDuplicate, overlayHash } from "./state";
+import { normalizeOverlaySettings, pinnedOverlayKey, sanitizeOverlayForEvent } from "./settings";
 
 const EV = "11111111-2222-3333-4444-555555555555";
 const IMG = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -26,7 +26,10 @@ describe("settings", () => {
     expect(pinnedOverlayKey(EV, `events/${EV}/branding/overlay.../../x`)).toBeUndefined();
     const s = sanitizeOverlayForEvent(EV, normalizeOverlaySettings({ enabled: true, png: { ...png, key: "events/x/originals/a.jpg" } }));
     expect(s.png).toBeUndefined();
-    expect(overlayIsLive(EV, { enabled: true, png: { ...png, key: "events/x/originals/a.jpg" } })).toBe(false);
+    // Switched on with a key that fails the pin is BROKEN (fail closed), not off.
+    const broken = liveOverlay(EV, { overlay: { enabled: true, png: { ...png, key: "events/x/branding/overlay.a.png" } } });
+    expect(broken?.broken).toBe(true);
+    expect(broken?.settings.png).toBeUndefined();
   });
 
   it("is live only when switched on with a PNG", () => {
@@ -109,4 +112,84 @@ describe("what a guest gets", () => {
     expect(out.images[0].original_filename).toBe("a.jpg");
     expect(brandDownloads(EV, null, rows).images).toBe(rows);
   });
+});
+
+describe("failing closed", () => {
+  const live = liveOverlay(EV, on)!;
+  const elsewhere = { overlay: { ...on.overlay, png: { ...png, key: "events/other/branding/overlay.a.png" } } };
+
+  it("treats a PNG from another gallery as broken, and serves only copies already made", () => {
+    const broken = liveOverlay(EV, elsewhere)!;
+    expect(broken.broken).toBe(true);
+    expect(overlayServeFor(broken, { overlay_hash: null }).kind).toBe("withheld");
+    expect(overlayServeFor(broken, { overlay_hash: live.hash }).kind).toBe("branded");
+    expect(overlayNeedsRender(broken, [{ overlay_hash: null }])).toBe(false);
+  });
+
+  it("treats a vertical PNG from another gallery as broken too", () => {
+    const s = { overlay: { ...on.overlay, portraitPng: { ...png, key: "events/other/branding/overlay.p.png" } } };
+    expect(liveOverlay(EV, s)?.broken).toBe(true);
+  });
+
+  it("is off, not broken, when switched off or no image is chosen", () => {
+    expect(liveOverlay(EV, { overlay: { ...elsewhere.overlay, enabled: false } })).toBeNull();
+    expect(liveOverlay(EV, { overlay: { enabled: true } })).toBeNull();
+  });
+
+  it("holds back a photo marked failed, and does not count it as work", () => {
+    const failed = { overlay_hash: overlayFailedMarker(live.hash) };
+    expect(overlayServeFor(live, failed).kind).toBe("withheld");
+    expect(overlayNeedsRender(live, [failed])).toBe(false);
+    expect(overlayNeedsRender(live, [failed, { overlay_hash: null }])).toBe(true);
+    // A mark for an OLDER look is work again: a new look is a fresh try.
+    expect(overlayNeedsRender(live, [{ overlay_hash: overlayFailedMarker("0000000000000000") }])).toBe(true);
+  });
+});
+
+describe("band hash", () => {
+  it("depends only on the edge, so moving between bottom anchors re-renders nothing", () => {
+    const h = (anchor: string) => overlayHash(EV, normalizeOverlaySettings({ ...on.overlay, anchor }));
+    expect(h("bl")).toBe(h("b"));
+    expect(h("br")).toBe(h("b"));
+    expect(h("c")).toBe(h("b"));
+    expect(h("tl")).toBe(h("t"));
+    expect(h("t")).not.toBe(h("b"));
+  });
+});
+
+describe("overlayForDuplicate", () => {
+  const TO = "99999999-8888-7777-6666-555555555555";
+
+  it("copies each PNG into the new gallery's folder and keeps the look", async () => {
+    const copies: [string, string][] = [];
+    const out = await overlayForDuplicate(EV, TO, { ...on.overlay, portraitPng: { ...png, key: `events/${EV}/branding/overlay.p.webp` } }, async (a, b) => {
+      copies.push([a, b]);
+    });
+    expect(out?.enabled).toBe(true);
+    expect(out?.png?.key.startsWith(`events/${TO}/branding/overlay.`)).toBe(true);
+    expect(out?.portraitPng?.key.endsWith(".webp")).toBe(true);
+    expect(copies.map((c) => c[0])).toEqual([png.key, `events/${EV}/branding/overlay.p.webp`]);
+    expect(liveOverlay(TO, { overlay: out })?.broken).toBeUndefined();
+  });
+
+  it("switches the overlay off when a copy fails, so the copy never starts broken", async () => {
+    const out = await overlayForDuplicate(EV, TO, on.overlay, async () => {
+      throw new Error("R2 down");
+    });
+    expect(out?.enabled).toBe(false);
+    expect(liveOverlay(TO, { overlay: out })).toBeNull();
+  });
+
+  it("never copies a key outside the original's own folder", async () => {
+    const copies: string[] = [];
+    const out = await overlayForDuplicate(EV, TO, elsewhereOverlay(), async (a) => {
+      copies.push(a);
+    });
+    expect(copies).toEqual([]);
+    expect(out?.enabled).toBe(false);
+  });
+
+  function elsewhereOverlay() {
+    return { ...on.overlay, png: { ...png, key: "events/other/originals/secret.jpg" } };
+  }
 });

@@ -836,10 +836,12 @@ export const coverRaster = inngest.createFunction(
  * Overlay render: branded copies of an event's photos with its overlay (a
  * holiday frame, a band, a logo). Fired by an overlay settings change (events
  * PATCH), by a new photo landing in a gallery whose overlay is live, and by
- * the gallery payload when a guest's photo is missing its copy. Debounced per
- * event so slider drags collapse into one run; ONE run at a time account-wide
- * (the free plan's 5 steps are shared with uploads, pulls and alarms). Each
- * run works for a budget and re-fires while photos remain, like autoFocal.
+ * the gallery payload and the Design panel when a photo is still owed its
+ * copy. Debounced per event so slider drags collapse into one run; ONE run at
+ * a time account-wide (the free plan's 5 steps are shared with uploads, pulls
+ * and alarms). Each run works for a budget and re-fires while photos remain,
+ * like autoFocal. A photo that fails twice is marked failed for the look
+ * (lib/overlay/run.ts), so nothing re-fires the job for it.
  */
 const OVERLAY_BUDGET_MS = 8 * 60 * 1000;
 
@@ -849,6 +851,13 @@ export const overlayRender = inngest.createFunction(
     retries: 2,
     concurrency: { limit: 1 },
     debounce: { key: "event.data.eventId", period: "10s", timeout: "2m" },
+    // A run killed by the platform (time, memory) never reaches its own
+    // reporting; without this nobody hears that a gallery is stuck unframed.
+    onFailure: async ({ event, error }) => {
+      const eventId = (event.data.event.data as { eventId?: string } | undefined)?.eventId;
+      const { reportSystemError } = await import("@/lib/monitoring/report");
+      await reportSystemError("overlay.render-run", error, { eventId });
+    },
   },
   { event: "overlay/render" },
   async ({ event, step }) => {
@@ -856,16 +865,50 @@ export const overlayRender = inngest.createFunction(
       const { runOverlayRender } = await import("@/lib/overlay/run");
       return runOverlayRender(event.data.eventId, OVERLAY_BUDGET_MS);
     });
-    // More to do and this run made progress: continue in a fresh run. A run
-    // that rendered nothing means what is left fails every time (reported per
-    // photo), so stop rather than spin on it.
-    if (result.rendered > 0 && result.remaining > 0) {
+    if (result.remaining > 0 && (result.rendered > 0 || result.failed > 0)) {
+      // More to do and this run moved: continue in a fresh run.
       await step.sendEvent("continue-overlay", {
         name: "overlay/render",
         data: { eventId: event.data.eventId },
       });
+    } else if (result.hash && result.remaining === 0) {
+      // The look is complete: clear out copies nothing uses (debounced an hour).
+      await step.sendEvent("cleanup-overlay", {
+        name: "overlay/cleanup",
+        data: { eventId: event.data.eventId },
+      });
     }
     return result;
+  }
+);
+
+/**
+ * Overlay cleanup: delete an event's branded copies that no photo row names
+ * any more (lib/overlay/cleanup.ts). Debounced an HOUR per event, so a guest
+ * whose gallery is open on the previous look keeps its photos, and a run of
+ * settings changes clears up once.
+ */
+export const overlayCleanup = inngest.createFunction(
+  {
+    id: "overlay-cleanup",
+    retries: 2,
+    concurrency: { limit: 1 },
+    debounce: { key: "event.data.eventId", period: "1h" },
+  },
+  { event: "overlay/cleanup" },
+  async ({ event, step }) => {
+    return step.run("cleanup", async () => {
+      const { cleanupBrandedCopies } = await import("@/lib/overlay/cleanup");
+      const out = await cleanupBrandedCopies(event.data.eventId);
+      if (out.failed > 0) {
+        const { reportSystemError } = await import("@/lib/monitoring/report");
+        await reportSystemError("overlay.cleanup", new Error(`${out.failed} deletes failed`), {
+          eventId: event.data.eventId,
+          ...out,
+        });
+      }
+      return out;
+    });
   }
 );
 

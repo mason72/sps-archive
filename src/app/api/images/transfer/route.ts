@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requestOverlayRender } from "@/lib/overlay/request";
 import { getAuthUser } from "@/lib/auth/helpers";
 import { syncSitePublication } from "@/lib/site/membership";
 import { scheduleSiteRevalidate } from "@/lib/site/revalidate";
@@ -127,12 +128,17 @@ export async function POST(request: NextRequest) {
         if (error) throw error;
       }
 
-      // Re-home: new gallery, and gallery-scoped stack state cleared.
+      // Re-home: new gallery, and gallery-scoped stack state cleared. The
+      // overlay copy is gallery-scoped too: it lives in the OLD gallery's
+      // folder with the old gallery's look, so the photo starts unframed in
+      // the new one (held back from guests there until its copy is made, and
+      // the old copy is cleared by that gallery's overlay cleanup).
       const { error: updateError } = await supabase
         .from("images")
-        .update({ event_id: target.event_id, stack_id: null, stack_rank: null })
+        .update({ event_id: target.event_id, stack_id: null, stack_rank: null, overlay_hash: null })
         .in("id", ownedIds);
       if (updateError) throw updateError;
+      requestOverlayRender(target.event_id);
     }
 
     // Link into the target section (append to its drag order). A re-copy of

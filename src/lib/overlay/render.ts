@@ -60,22 +60,15 @@ export async function prepareOverlay(
   const y1 = Math.min(photoHeight, T + H);
   if (x1 <= x0 || y1 <= y0) return null;
 
-  const { data, info } = await sharp(png.buffer)
+  // One sharp pipeline, no raw pixels in JavaScript: a full frame at 45 MP is
+  // 180 MB as RGBA, and two renders run side by side. Opacity scales only the
+  // alpha channel (proved by a 4x4 probe: alpha 255 -> 127 at 0.5).
+  let layer = sharp(png.buffer)
     .ensureAlpha()
     .resize(W, H, { fit: "fill" })
-    .extract({ left: x0 - L, top: y0 - T, width: x1 - x0, height: y1 - y0 })
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-
-  if (opacityPct < 100) {
-    const k = opacityPct / 100;
-    for (let i = 3; i < data.length; i += 4) data[i] = Math.round(data[i] * k);
-  }
-  const input = await sharp(data, {
-    raw: { width: info.width, height: info.height, channels: 4 },
-  })
-    .png({ compressionLevel: 1 })
-    .toBuffer();
+    .extract({ left: x0 - L, top: y0 - T, width: x1 - x0, height: y1 - y0 });
+  if (opacityPct < 100) layer = layer.linear([1, 1, 1, opacityPct / 100], [0, 0, 0, 0]);
+  const input = await layer.png({ compressionLevel: 1 }).toBuffer();
   return { input, left: x0, top: y0 };
 }
 

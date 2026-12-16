@@ -118,12 +118,3 @@ export function sanitizeOverlayForEvent(eventId: string, s: OverlaySettings): Ov
   void _b;
   return { ...rest, ...(png ? { png } : {}), ...(portraitPng ? { portraitPng } : {}) };
 }
-
-/**
- * Is the overlay in force for guests? Switched on AND a (pinned) PNG exists.
- * Switched on with no PNG is "not yet", and photos are served as they are.
- */
-export function overlayIsLive(eventId: string, raw: unknown): boolean {
-  const s = sanitizeOverlayForEvent(eventId, normalizeOverlaySettings(raw));
-  return s.enabled && !!s.png;
-}
