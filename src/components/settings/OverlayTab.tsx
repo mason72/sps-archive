@@ -115,6 +115,9 @@ export function OverlayTab({
               portraitUrl={portraitUrl}
               pieces={main.pieces}
               portraitPieces={portrait.pieces}
+              mainSize={main.size}
+              portraitSize={portrait.size}
+              piecesError={main.piecesError ?? portrait.piecesError}
               images={images}
             />
 
@@ -240,6 +243,9 @@ function OverlayPreview({
   portraitUrl,
   pieces,
   portraitPieces,
+  mainSize,
+  portraitSize,
+  piecesError,
   images,
 }: {
   overlay: OverlaySettings;
@@ -247,12 +253,31 @@ function OverlayPreview({
   portraitUrl: string | null;
   pieces: OverlayPiece[] | null;
   portraitPieces: OverlayPiece[] | null;
+  mainSize: { width: number; height: number } | null;
+  portraitSize: { width: number; height: number } | null;
+  piecesError: "unreadable" | "retry" | null;
   images?: OverlayPreviewImage[];
 }) {
   const samples = useMemo(() => pickSamples(images), [images]);
   if (!overlay.png || !mainUrl) return null;
   if (samples.length === 0) {
     return <p className="text-[11px] text-stone-400">The preview appears once the gallery has photos.</p>;
+  }
+  // Split draws from the server's pieces, which are in the design's REAL
+  // pixels, so its geometry uses the real size too (the stored one is only
+  // what the browser reported at upload).
+  const split = overlay.mode === "split";
+  const design = split && mainSize ? { ...overlay.png, ...mainSize } : overlay.png;
+  const portraitDesign =
+    split && portraitSize && overlay.portraitPng ? { ...overlay.portraitPng, ...portraitSize } : overlay.portraitPng;
+  if (split && piecesError) {
+    return (
+      <p className="text-[11px] text-red-700">
+        {piecesError === "unreadable"
+          ? "This image can't be split into pieces. Try another file, or another placement."
+          : "Couldn't read the image's pieces just now. Reopen this tab to try again."}
+      </p>
+    );
   }
   return (
     <div>
@@ -268,8 +293,8 @@ function OverlayPreview({
             marginPct: overlay.marginPct,
             photoWidth: w,
             photoHeight: h,
-            png: overlay.png!,
-            portraitPng: overlay.portraitPng ?? null,
+            png: design,
+            portraitPng: portraitDesign ?? null,
             pieces,
             portraitPieces,
           });
@@ -284,8 +309,8 @@ function OverlayPreview({
               {layers.map((l, i) => {
                 const pct = placementAsPercent(l, w, h);
                 const src = l.source === "portrait" && portraitUrl ? portraitUrl : mainUrl;
-                const design = l.source === "portrait" && overlay.portraitPng ? overlay.portraitPng : overlay.png!;
-                const crop = l.crop ?? { x: 0, y: 0, width: design.width, height: design.height };
+                const d = l.source === "portrait" && portraitDesign ? portraitDesign : design;
+                const crop = l.crop ?? { x: 0, y: 0, width: d.width, height: d.height };
                 // The layer's box clips; the whole design sits inside it, scaled
                 // and shifted so only the crop shows (the renderer's extract).
                 return (
@@ -308,8 +333,8 @@ function OverlayPreview({
                       style={{
                         left: `${(-crop.x / crop.width) * 100}%`,
                         top: `${(-crop.y / crop.height) * 100}%`,
-                        width: `${(design.width / crop.width) * 100}%`,
-                        height: `${(design.height / crop.height) * 100}%`,
+                        width: `${(d.width / crop.width) * 100}%`,
+                        height: `${(d.height / crop.height) * 100}%`,
                       }}
                     />
                   </div>
@@ -518,19 +543,32 @@ function usePng(eventId: string, key: string | undefined, withPieces: boolean) {
   const [state, setState] = useState<{
     key: string;
     url: string | null;
-    pieces: OverlayPiece[] | null;
     withPieces: boolean;
+    pieces: OverlayPiece[] | null;
+    /** The design's real size, from the server's decode (split only). */
+    size: { width: number; height: number } | null;
+    piecesError: "unreadable" | "retry" | null;
   } | null>(null);
   useEffect(() => {
     if (!key) return;
     let cancelled = false;
     const q = `key=${encodeURIComponent(key)}${withPieces ? "&pieces=1" : ""}`;
     fetch(`/api/events/${eventId}/overlay-png?${q}`)
-      // A 422 (unreadable image) still carries the URL; pieces stay null.
-      .then((r) => (r.ok || r.status === 422 ? r.json() : null))
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (cancelled || !d?.url) return;
-        setState({ key, url: d.url, pieces: Array.isArray(d.pieces) ? d.pieces : null, withPieces });
+        setState((prev) => ({
+          key,
+          // Same image, same URL: switching modes must not reload (and flash) it.
+          url: prev?.key === key && prev.url ? prev.url : d.url,
+          withPieces,
+          pieces: Array.isArray(d.pieces) ? d.pieces : null,
+          size:
+            typeof d.width === "number" && typeof d.height === "number"
+              ? { width: d.width, height: d.height }
+              : null,
+          piecesError: d.piecesError === "unreadable" || d.piecesError === "retry" ? d.piecesError : null,
+        }));
       })
       .catch(() => {});
     return () => {
@@ -538,10 +576,13 @@ function usePng(eventId: string, key: string | undefined, withPieces: boolean) {
     };
   }, [eventId, key, withPieces]);
   const current = key && state?.key === key ? state : null;
+  // Pieces asked for under another mode are not trusted to be loaded.
+  const fresh = current && current.withPieces === withPieces ? current : null;
   return {
     url: current?.url ?? null,
-    // Pieces asked for under a different mode are not trusted to be loaded.
-    pieces: current && current.withPieces === withPieces ? current.pieces : null,
+    pieces: fresh?.pieces ?? null,
+    size: fresh?.size ?? null,
+    piecesError: fresh?.piecesError ?? null,
   };
 }
 

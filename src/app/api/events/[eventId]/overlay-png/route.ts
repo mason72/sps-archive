@@ -100,14 +100,18 @@ export async function GET(
     }
     // Split mode's preview: the pieces from the renderer's own loader, so the
     // preview cuts the design exactly where the photos will.
+    // The design's REAL size travels with its pieces: the pieces are in real
+    // pixels, and the stored size is only what the browser reported at upload.
+    // A failure keeps the URL (the panel still shows the image) and says why.
     try {
-      const png = await loadOverlayPng(key);
-      return NextResponse.json({ url, pieces: png.pieces });
+      const png = await loadOverlayPng(key, { pieces: true });
+      return NextResponse.json({ url, pieces: png.pieces, width: png.width, height: png.height });
     } catch (err) {
       if (err instanceof OverlayPngUnusable) {
-        return NextResponse.json({ url, pieces: null, unusable: err.message }, { status: 422 });
+        return NextResponse.json({ url, pieces: null, piecesError: "unreadable" });
       }
-      throw err;
+      await reportSystemError("overlay-png.pieces", err, { eventId });
+      return NextResponse.json({ url, pieces: null, piecesError: "retry" });
     }
   } catch (error) {
     await reportSystemError("overlay-png.view", error, { eventId: eventIdForReport });

@@ -24,6 +24,18 @@ export const PIECES_VERSION = 1;
 /** Past this many islands the design is a texture, not pieces: draw it whole. */
 export const MAX_PIECES = 12;
 
+/** Raw islands past this are a texture too, decided BEFORE the (quadratic) merge. */
+const MAX_RAW_ISLANDS = 200;
+
+/**
+ * Pieces are found on the design at 1/PIECES_GRID of its size. Part of the
+ * detector: changing it changes the pieces, so it lives beside PIECES_VERSION.
+ */
+export const PIECES_GRID = 4;
+
+/** Each box is widened by this many grid cells, for the soft edge of the ink. */
+const PAD_CELLS = 2;
+
 /** An alpha at or below this is "nothing there" (3% ink: glow, dust). */
 const ALPHA_FLOOR = 8;
 
@@ -119,22 +131,24 @@ export function findOverlayPieces(
     }
   }
 
-  let merged = mergeOverlapping(boxes);
-  if (merged.length === 0) return [];
-  if (merged.length > MAX_PIECES) {
-    merged = [merged.reduce((a, b) => union(a, b))];
-  }
+  if (boxes.length === 0) return [];
 
-  return merged
-    .map((b) => {
-      // Back to the design's pixels, widened by one grid cell so the soft
-      // edge of the ink (which the reduced grid averaged away) is inside.
-      const x = clamp(Math.floor((b.x0 - 1) * sx), 0, fullWidth);
-      const y = clamp(Math.floor((b.y0 - 1) * sy), 0, fullHeight);
-      const right = clamp(Math.ceil((b.x1 + 1) * sx), 0, fullWidth);
-      const bottom = clamp(Math.ceil((b.y1 + 1) * sy), 0, fullHeight);
-      return { x, y, width: right - x, height: bottom - y };
-    })
+  // Back to the design's pixels, widened so the soft edge of the ink (which
+  // the reduced grid averaged away) is inside. Widened FIRST and merged
+  // after, so two boxes that only touched cannot overlap once padded and
+  // draw a sliver of one piece inside the other (review, 2026-12-16).
+  let full: Box[] = boxes.map((b) => ({
+    x0: clamp(Math.floor((b.x0 - PAD_CELLS) * sx), 0, fullWidth),
+    y0: clamp(Math.floor((b.y0 - PAD_CELLS) * sy), 0, fullHeight),
+    x1: clamp(Math.ceil((b.x1 + PAD_CELLS) * sx), 0, fullWidth),
+    y1: clamp(Math.ceil((b.y1 + PAD_CELLS) * sy), 0, fullHeight),
+  }));
+  full =
+    full.length > MAX_RAW_ISLANDS ? [full.reduce((a, b) => union(a, b))] : mergeOverlapping(full);
+  if (full.length > MAX_PIECES) full = [full.reduce((a, b) => union(a, b))];
+
+  return full
+    .map((b) => ({ x: b.x0, y: b.y0, width: b.x1 - b.x0, height: b.y1 - b.y0 }))
     .filter((r) => r.width > 0 && r.height > 0)
     .map((r) => ({
       ...r,
@@ -144,14 +158,22 @@ export function findOverlayPieces(
     .sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
-/** Which edge a span hugs: one edge wins, both (or neither) mean the middle. */
+/**
+ * Which edge a span belongs to. Touching one edge wins; touching both means
+ * centered. Touching neither: the span straddling the center is centered,
+ * anything else belongs to its nearer half, so a title floating just above a
+ * bottom swoosh stays down with it on a tall photo instead of drifting to
+ * the middle (review, 2026-12-16).
+ */
 function side<T extends string>(start: number, end: number, size: number, near: T, mid: T, far: T): T {
   const tol = size * EDGE_TOLERANCE;
   const atNear = start <= tol;
   const atFar = end >= size - tol;
   if (atNear && !atFar) return near;
   if (atFar && !atNear) return far;
-  return mid;
+  if (atNear && atFar) return mid;
+  if (start < size / 2 && end > size / 2) return mid;
+  return end <= size / 2 ? near : far;
 }
 
 function dilate(mask: Uint8Array, width: number, height: number, r: number): Uint8Array {

@@ -97,6 +97,45 @@ describe("findOverlayPieces", () => {
     expect(pieces).toHaveLength(1);
   });
 
+  it("never lets padding make two pieces overlap (a sprawling L and a mark touching its box)", () => {
+    // The reviewer's case, on a 1/4 grid like the renderer's: separate
+    // islands whose boxes only touch must not overlap once widened.
+    const a = grid(200, 100, [
+      [0, 0, 4, 50],
+      [0, 46, 50, 50],
+      [50, 40, 53, 43], // separate island; its box only TOUCHES the L's box
+    ]);
+    const pieces = findOverlayPieces(a, 200, 100, 800, 400);
+    expect(pieces.length).toBeGreaterThan(0);
+    for (let i = 0; i < pieces.length; i++) {
+      for (let j = i + 1; j < pieces.length; j++) {
+        const A = pieces[i];
+        const B = pieces[j];
+        expect(A.x < B.x + B.width && B.x < A.x + A.width && A.y < B.y + B.height && B.y < A.y + A.height).toBe(false);
+      }
+    }
+  });
+
+  it("keeps a piece floating just above the bottom with the bottom, not the middle", () => {
+    // A title (not touching any edge) above a swoosh that runs along the bottom.
+    const a = grid(300, 200, [
+      [100, 140, 200, 160],
+      [0, 190, 300, 200],
+    ]);
+    const pieces = findOverlayPieces(a, 300, 200, 300, 200);
+    expect(pieces).toHaveLength(2);
+    expect(pieces[0]).toMatchObject({ col: "center", row: "bottom" });
+  });
+
+  it("gives up on a texture of thousands of islands at once, as one whole piece", () => {
+    const rects: [number, number, number, number][] = [];
+    for (let y = 2; y < 400; y += 8) for (let x = 2; x < 600; x += 8) rects.push([x, y, x + 1, y + 1]);
+    const t = Date.now();
+    const pieces = findOverlayPieces(grid(600, 400, rects), 600, 400, 600, 400);
+    expect(pieces).toHaveLength(1);
+    expect(Date.now() - t).toBeLessThan(2000);
+  });
+
   it("refuses an alpha buffer of the wrong size", () => {
     expect(() => findOverlayPieces(new Uint8Array(10), 4, 4, 4, 4)).toThrow();
   });

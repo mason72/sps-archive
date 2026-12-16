@@ -15,7 +15,7 @@ vi.mock("@/lib/r2/client", async (importOriginal) => ({
   uploadToR2: async () => {},
 }));
 
-import { composeBranded, loadOverlayPng, overlayPieces, OverlayPngUnusable, type LoadedPng } from "./render";
+import { composeBranded, cutPieces, loadOverlayPng, overlayPieces, OverlayPngUnusable, type LoadedPng } from "./render";
 import { normalizeOverlaySettings } from "./settings";
 
 /**
@@ -110,25 +110,29 @@ describe("composeBranded", () => {
     paint(160, 0, 200, 30, [255, 0, 0]);
     paint(0, 70, 40, 100, [0, 255, 0]);
     const buffer = await sharp(raw, { raw: { width: 200, height: 100, channels: 4 } }).png().toBuffer();
-    const main = { buffer, width: 200, height: 100, pieces: await overlayPieces(buffer, 200, 100) };
-    expect(main.pieces).toHaveLength(2);
+    const pieces = await overlayPieces(buffer, 200, 100);
+    expect(pieces).toHaveLength(2);
     const split = normalizeOverlaySettings({ enabled: true, mode: "split" });
-    const out = await composeBranded(await photo(300, 600), split, { main });
-
     const red = (p: { r: number; g: number; b: number }) => p.r > 200 && p.g < 80 && p.b < 80;
     const green = (p: { r: number; g: number; b: number }) => p.g > 200 && p.r < 80 && p.b < 80;
-    // Red: x 240..300, y 0..45. Inside its corner, and its far edges where they should be.
-    expect(red(await pixel(out.jpeg, 295, 5))).toBe(true);
-    expect(red(await pixel(out.jpeg, 243, 42))).toBe(true);
-    expect(red(await pixel(out.jpeg, 236, 5))).toBe(false);
-    expect(red(await pixel(out.jpeg, 295, 49))).toBe(false);
-    // Green: x 0..60, y 555..600. The same size, in the opposite corner.
-    expect(green(await pixel(out.jpeg, 5, 595))).toBe(true);
-    expect(green(await pixel(out.jpeg, 57, 558))).toBe(true);
-    expect(green(await pixel(out.jpeg, 64, 595))).toBe(false);
-    expect(green(await pixel(out.jpeg, 5, 551))).toBe(false);
-    // The middle is the photo.
-    expect((await pixel(out.jpeg, 150, 300)).b).toBeGreaterThan(200);
+    // Both ways a layer gets its piece: pre-cut at load (the job), and cut on the spot.
+    const precut = { buffer, width: 200, height: 100, pieces, cuts: await cutPieces(buffer, pieces) };
+    const onTheSpot = { buffer, width: 200, height: 100, pieces };
+    for (const main of [precut, onTheSpot]) {
+      const out = await composeBranded(await photo(300, 600), split, { main });
+      // Red: x 240..300, y 0..45. Inside its corner, and its far edges where they should be.
+      expect(red(await pixel(out.jpeg, 295, 5))).toBe(true);
+      expect(red(await pixel(out.jpeg, 243, 42))).toBe(true);
+      expect(red(await pixel(out.jpeg, 236, 5))).toBe(false);
+      expect(red(await pixel(out.jpeg, 295, 49))).toBe(false);
+      // Green: x 0..60, y 555..600. The same size, in the opposite corner.
+      expect(green(await pixel(out.jpeg, 5, 595))).toBe(true);
+      expect(green(await pixel(out.jpeg, 57, 558))).toBe(true);
+      expect(green(await pixel(out.jpeg, 64, 595))).toBe(false);
+      expect(green(await pixel(out.jpeg, 5, 551))).toBe(false);
+      // The middle is the photo.
+      expect((await pixel(out.jpeg, 150, 300)).b).toBeGreaterThan(200);
+    }
   });
 });
 

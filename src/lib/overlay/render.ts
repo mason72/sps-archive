@@ -11,7 +11,7 @@ import sharp from "sharp";
 import { getObjectBuffer, getObjectSize, getThumbnailKey, isR2NotFound, uploadToR2 } from "@/lib/r2/client";
 import { isUndecodableImageError } from "@/lib/thumbnails/generate";
 import { overlayLayers, type OverlayLayer } from "./geometry";
-import { findOverlayPieces, type OverlayPiece } from "./pieces";
+import { findOverlayPieces, PIECES_GRID, type OverlayPiece } from "./pieces";
 import type { OverlaySettings } from "./settings";
 import { brandedKey, type BrandedSize } from "./state";
 
@@ -29,12 +29,34 @@ export interface LoadedPng {
   buffer: Buffer;
   width: number;
   height: number;
-  /** The design's separate pieces, for split mode (pieces.ts). */
-  pieces: OverlayPiece[];
+  /**
+   * Split mode only: the design's separate pieces (pieces.ts), and each one
+   * already cut out of the design, in the same order. Cut once per job run,
+   * not once per photo (review, 2026-12-16). Absent for frame, band and logo,
+   * which never pay for (or fail on) the detector.
+   */
+  pieces?: OverlayPiece[];
+  cuts?: Buffer[];
 }
 
-/** Pieces are found on the design at this fraction of its size (fast, and exact enough). */
-const PIECES_GRID = 4;
+/** Each piece cut out of the design, in order: what split mode composites. */
+export function cutPieces(buffer: Buffer, pieces: OverlayPiece[]): Promise<Buffer[]> {
+  return Promise.all(
+    pieces.map((p) =>
+      sharp(buffer)
+        .extract({ left: p.x, top: p.y, width: p.width, height: p.height })
+        .png({ compressionLevel: 1 })
+        .toBuffer()
+    )
+  );
+}
+
+/**
+ * A design bigger than this many pixels is refused before it is decoded: a
+ * mostly transparent 16k × 16k PNG fits the 10 MB upload limit and would
+ * decode to about 1 GB in a function. 40 MP is far past any real overlay.
+ */
+const MAX_PNG_PIXELS = 40_000_000;
 
 /**
  * The pieces of a design, from its bytes. The ONE reader for the renderer and
@@ -74,7 +96,10 @@ export class OverlayPngUnusable extends Error {
  * unsupported"), so every photo would fail on a monochrome logo. Its real
  * size wins over the stored one.
  */
-export async function loadOverlayPng(key: string): Promise<LoadedPng> {
+export async function loadOverlayPng(
+  key: string,
+  opts: { pieces?: boolean } = {}
+): Promise<LoadedPng> {
   // Size first, by a typed answer (null = no such object), never by matching
   // an error's wording. Any other failure is a storage blip: thrown, retried.
   const size = await getObjectSize(key);
@@ -89,11 +114,19 @@ export async function loadOverlayPng(key: string): Promise<LoadedPng> {
     throw err;
   }
   try {
-    const buffer = await sharp(raw).toColourspace("srgb").ensureAlpha().png().toBuffer();
+    const buffer = await sharp(raw, { limitInputPixels: MAX_PNG_PIXELS })
+      .toColourspace("srgb")
+      .ensureAlpha()
+      .png()
+      .toBuffer();
     const meta = await sharp(buffer).metadata();
     if (!meta.width || !meta.height || meta.channels !== 4) throw new Error("unexpected shape");
-    const pieces = await overlayPieces(buffer, meta.width, meta.height);
-    return { buffer, width: meta.width, height: meta.height, pieces };
+    const loaded: LoadedPng = { buffer, width: meta.width, height: meta.height };
+    if (opts.pieces) {
+      loaded.pieces = await overlayPieces(buffer, meta.width, meta.height);
+      loaded.cuts = await cutPieces(buffer, loaded.pieces);
+    }
+    return loaded;
   } catch (err) {
     throw new OverlayPngUnusable(
       `overlay image ${key} cannot be read: ${err instanceof Error ? err.message : String(err)}`
@@ -126,9 +159,11 @@ export async function prepareOverlay(
   // One sharp pipeline, no raw pixels in JavaScript: a full frame at 45 MP is
   // 180 MB as RGBA, and two renders run side by side. Opacity scales only the
   // alpha channel (proved by a 4x4 probe: alpha 255 -> 127 at 0.5).
-  // A split piece is cut out of the design first, then sized like any layer.
-  let layer = sharp(png.buffer).ensureAlpha();
-  if (p.crop) {
+  // A split piece starts from its own cut (made once, at load); a layer with
+  // a crop but no cut is cut here, so the geometry is never ignored.
+  const cut = p.piece !== undefined ? png.cuts?.[p.piece] : undefined;
+  let layer = sharp(cut ?? png.buffer).ensureAlpha();
+  if (p.crop && !cut) {
     layer = sharp(
       await layer
         .extract({ left: p.crop.x, top: p.crop.y, width: p.crop.width, height: p.crop.height })
@@ -170,7 +205,7 @@ export async function composeBranded(
     photoHeight: height,
     png: pngs.main,
     portraitPng: pngs.portrait ?? null,
-    pieces: pngs.main.pieces,
+    pieces: pngs.main.pieces ?? null,
     portraitPieces: pngs.portrait?.pieces ?? null,
   });
   const drawn = [];

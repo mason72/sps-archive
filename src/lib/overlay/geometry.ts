@@ -136,6 +136,8 @@ export interface OverlayCrop {
 /** One thing to draw: a crop of a PNG (null = all of it) into a box on the photo. */
 export interface OverlayLayer extends OverlayPlacement {
   crop: OverlayCrop | null;
+  /** Split: which piece this is (its index in the pieces list), for a pre-cut image. */
+  piece?: number;
 }
 
 /**
@@ -178,7 +180,7 @@ export function overlayLayers(input: {
   const source = usePortrait ? "portrait" : "main";
   const s = Math.min(pw / png.width, ph / png.height);
 
-  return pieces.map((p) => {
+  return pieces.map((p, piece) => {
     const width = p.width * s;
     const height = p.height * s;
     const left =
@@ -200,6 +202,7 @@ export function overlayLayers(input: {
       width,
       height,
       crop: { x: p.x, y: p.y, width: p.width, height: p.height },
+      piece,
     };
   });
 }
