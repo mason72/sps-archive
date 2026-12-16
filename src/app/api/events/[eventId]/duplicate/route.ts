@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { clientSettingsForCreate } from "@/lib/events/settings-guard";
 import { getAuthUser } from "@/lib/auth/helpers";
 import { invalidateDashboardStats } from "@/lib/dashboard/stats";
+import { copyWithinR2 } from "@/lib/r2/client";
+import { overlayForDuplicate } from "@/lib/overlay/state";
 import { nanoid } from "nanoid";
 
 /**
@@ -34,7 +36,14 @@ export async function POST(
     // the original's publish email went to, and its key lives in the
     // original's folder, so the copy would carry a pointer into another
     // event (readGuestList ignores such a key anyway, lesson 166).
-    const { guestList: _guestList, ...settings } = (original.settings ?? {}) as Record<string, unknown>;
+    // The overlay is copied AFTER the new event exists: its PNG must move into
+    // the new event's own folder (a pointer into the original's folder would
+    // fail the pin and leave the copy's overlay broken).
+    const {
+      guestList: _guestList,
+      overlay: originalOverlay,
+      ...settings
+    } = (original.settings ?? {}) as Record<string, unknown>;
     void _guestList;
 
     // Create duplicate with new slug
@@ -56,6 +65,19 @@ export async function POST(
 
     if (createError) throw createError;
     await invalidateDashboardStats(supabase, user!.id);
+
+    const overlay = await overlayForDuplicate(eventId, newEvent.id, originalOverlay, (from, to, type) =>
+      copyWithinR2(from, to, type)
+    );
+    if (overlay) {
+      const { error: overlayErr } = await supabase
+        .from("events")
+        .update({ settings: { ...(newEvent.settings as Record<string, unknown>), overlay } as unknown as typeof original.settings })
+        .eq("id", newEvent.id)
+        .eq("user_id", user!.id);
+      // The copy exists either way; it just starts without the overlay.
+      if (overlayErr) console.error("Duplicate: overlay copy not saved:", overlayErr.message);
+    }
 
     // Copy sections (without images)
     const { data: sections } = await supabase

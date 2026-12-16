@@ -6,6 +6,7 @@ import { getCachedThumbnailUrl, getThumbnailKey } from "@/lib/r2/client";
 import { collectEventAssets, purgeEventAssets, purgeEventOwnedFiles } from "@/lib/events/purge-assets";
 import { normalizeCoverSettings, coverNeedsRaster } from "@/types/event-settings";
 import { inngest } from "@/lib/inngest/client";
+import { liveOverlay } from "@/lib/overlay/state";
 import { ensureWebsiteSections } from "@/lib/site/gallery";
 import { scheduleSiteRevalidate } from "@/lib/site/revalidate";
 import { reportSystemError } from "@/lib/monitoring/report";
@@ -419,6 +420,7 @@ export async function PATCH(
     // the merged value is only written via the user-scoped update below, but
     // there's no reason to read another tenant's settings first).
     let previousCoverJson: string | null = null;
+    let previousOverlayHash: string | null | undefined = undefined;
     if (body.settings !== undefined) {
       const { data: existing, error: existingError } = await supabase
         .from("events")
@@ -441,6 +443,7 @@ export async function PATCH(
       previousCoverJson = JSON.stringify(
         normalizeCoverSettings(currentSettings.cover)
       );
+      previousOverlayHash = liveOverlay(eventId, currentSettings)?.hash ?? null;
       // Server-owned keys (work/website) keep their stored value; see settings-guard.
       updates.settings = mergeClientSettings(currentSettings, body.settings);
     }
@@ -479,6 +482,18 @@ export async function PATCH(
             .send({ name: "cover/raster.generate", data: { eventId } })
             .catch(() => {});
         }
+      }
+    }
+
+    // Overlay switched on or changed: render the branded copies. Debounced per
+    // event in the job, so slider drags collapse into one run. Switching it
+    // off needs no job (guests get the photos as they are at once).
+    if (previousOverlayHash !== undefined) {
+      const next = liveOverlay(eventId, updates.settings)?.hash ?? null;
+      if (next && next !== previousOverlayHash) {
+        await inngest
+          .send({ name: "overlay/render", data: { eventId } })
+          .catch(() => {});
       }
     }
 

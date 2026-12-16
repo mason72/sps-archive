@@ -73,6 +73,19 @@ type Events = {
       eventId: string;
     };
   };
+  // Render branded copies of an event's photos with its overlay
+  // (src/lib/overlay/run.ts). Debounced per event; re-fires while work remains.
+  "overlay/render": {
+    data: {
+      eventId: string;
+    };
+  };
+  // Delete branded copies no photo names any more (src/lib/overlay/cleanup.ts).
+  "overlay/cleanup": {
+    data: {
+      eventId: string;
+    };
+  };
   // Face-scan a cover's source images and fill missing focal points.
   "cover/focal.suggest": {
     data: {

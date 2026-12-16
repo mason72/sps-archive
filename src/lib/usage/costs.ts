@@ -39,6 +39,7 @@ export const KIND_UNIT_COST: Record<UsageKind, number> = {
   // fixed-overhead line on the dashboard rather than per unit.
   zip_build: 0,
   cover_raster: 0,
+  overlay_render: 0,
   email_send: 0.001,
 };
 

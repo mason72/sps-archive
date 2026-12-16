@@ -1,6 +1,7 @@
+import { guestThumbKeys } from "@/lib/overlay/guest-thumbs";
 import { createServiceClient } from "@/lib/supabase/server";
 import { isGalleryUnlocked } from "@/lib/gallery/password-cookie";
-import { getPresignedDownloadUrl, getThumbnailKey } from "@/lib/r2/client";
+import { getPresignedDownloadUrl } from "@/lib/r2/client";
 import { DEFAULT_BRANDING } from "@/types/user-profile";
 import { resolveShareImageScope, shareScopeIdFilter } from "@/lib/gallery/share-scope";
 import { isBooksGuestShare } from "@/lib/books-integration/marker";
@@ -249,16 +250,23 @@ export async function resolveRecap(
   } else {
     pool = await fetchMosaicPool(event.id, share.section_id ?? undefined);
   }
-  const leadRows = poolLeads(pool).slice(0, leadCount);
+  // Guest page: each frame is what that photo's gallery shows guests (its
+  // overlay copy when one is live; held back when it has none yet). Look up
+  // a few spares, THEN cut, so held-back photos do not shrink the strip.
+  // Bounded at 3x the strip (36 ids), well inside one PostgREST URL.
+  const candidates = poolLeads(pool).slice(0, leadCount * 3);
+  const leadKeys = await guestThumbKeys(supabase, candidates);
+  const leadRows = candidates.filter((t) => leadKeys.get(t.id)).slice(0, leadCount);
   const leads: RecapLeadFrame[] = await Promise.all(
-    leadRows.map(async (t) => ({
-      id: t.id,
-      url: await getPresignedDownloadUrl(getThumbnailKey(t.r2_key, "thumb-md"), 3600),
-      width: t.width,
-      height: t.height,
-      focalX: t.focal_x,
-      focalY: t.focal_y,
-    }))
+    leadRows
+      .map(async (t) => ({
+        id: t.id,
+        url: await getPresignedDownloadUrl(leadKeys.get(t.id)!, 3600),
+        width: t.width,
+        height: t.height,
+        focalX: t.focal_x,
+        focalY: t.focal_y,
+      }))
   );
 
   // AI renders, in scope, spread evenly so the strip shows eight different looks.
@@ -290,13 +298,21 @@ export async function resolveRecap(
   } else {
     aiAll = await readAi(null);
   }
-  const aiWant = Math.min(8, aiAll.length);
-  const aiStep = aiWant ? Math.max(1, Math.floor(aiAll.length / aiWant)) : 1;
-  const aiPicked = Array.from({ length: aiWant }, (_, i) => aiAll[i * aiStep]).filter(Boolean);
+  // Spread a few spares across the set, drop what guests may not see, THEN
+  // take eight evenly from what is left, so held-back renders do not shrink
+  // the strip (24 ids at most: one PostgREST read).
+  const spareWant = Math.min(24, aiAll.length);
+  const spareStep = spareWant ? Math.max(1, Math.floor(aiAll.length / spareWant)) : 1;
+  const spares = Array.from({ length: spareWant }, (_, i) => aiAll[i * spareStep]).filter(Boolean);
+  const aiKeys = await guestThumbKeys(supabase, spares);
+  const visible = spares.filter((t) => aiKeys.get(t.id));
+  const aiWant = Math.min(8, visible.length);
+  const aiStep = aiWant ? Math.max(1, Math.floor(visible.length / aiWant)) : 1;
+  const aiPicked = Array.from({ length: aiWant }, (_, i) => visible[i * aiStep]).filter(Boolean);
   const aiLeads: RecapLeadFrame[] = await Promise.all(
     aiPicked.map(async (t) => ({
       id: t.id,
-      url: await getPresignedDownloadUrl(getThumbnailKey(t.r2_key, "thumb-md"), 3600),
+      url: await getPresignedDownloadUrl(aiKeys.get(t.id)!, 3600),
       width: t.width,
       height: t.height,
       focalX: t.focal_x,

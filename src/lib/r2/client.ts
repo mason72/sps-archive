@@ -540,6 +540,27 @@ export async function deleteR2Prefix(prefix: string): Promise<{ deleted: number;
 }
 
 /**
+ * Delete exactly these keys, 1,000 per request. Returns the keys that failed.
+ * The caller decides the list (the overlay cleanup builds it from the rows);
+ * this never widens it to a prefix.
+ */
+export async function deleteR2Keys(keys: string[]): Promise<{ deleted: number; failedKeys: string[] }> {
+  let deleted = 0;
+  const failedKeys: string[] = [];
+  for (let i = 0; i < keys.length; i += 1000) {
+    const chunk = keys.slice(i, i + 1000);
+    const res = await R2.send(
+      new DeleteObjectsCommand({ Bucket: BUCKET, Delete: { Objects: chunk.map((Key) => ({ Key })), Quiet: true } }),
+      { abortSignal: AbortSignal.timeout(60_000) }
+    );
+    const errs = (res.Errors ?? []).map((e) => e.Key ?? "?");
+    failedKeys.push(...errs);
+    deleted += chunk.length - errs.length;
+  }
+  return { deleted, failedKeys };
+}
+
+/**
  * Delete an image's ENTIRE R2 footprint: the original, all three thumbnail
  * variants, and (for video) the remuxed mp4 rendition. Best-effort per key so
  * one miss doesn't strand the rest.

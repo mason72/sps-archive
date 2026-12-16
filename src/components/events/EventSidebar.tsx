@@ -43,6 +43,8 @@ import { CoverLayoutTab } from "@/components/settings/CoverLayoutTab";
 import { TypographyTab } from "@/components/settings/TypographyTab";
 import { ColorTab } from "@/components/settings/ColorTab";
 import { GridTab } from "@/components/settings/GridTab";
+import { OverlayTab } from "@/components/settings/OverlayTab";
+import { normalizeOverlaySettings } from "@/lib/overlay/settings";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { PHONE_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
@@ -73,6 +75,11 @@ interface SectionItem {
 interface CoverImage {
   id: string;
   thumbnailUrl: string;
+  /** 800px rendition and size: the Overlay preview lays real photos out with them. */
+  thumbnailLgUrl?: string;
+  width?: number | null;
+  height?: number | null;
+  mediaType?: "image" | "video";
   originalFilename: string;
   /** Subject anchor (0–100) — face-derived or manual; the focal picker's auto pin. */
   focalX?: number | null;
@@ -1116,7 +1123,7 @@ function DesignPanel({
   /** People with multiple shots detected in the filenames. */
   stacksDetectedPeople?: number;
 }) {
-  const [designTab, setDesignTab] = useState<"cover" | "typography" | "color" | "grid">("cover");
+  const [designTab, setDesignTab] = useState<"cover" | "typography" | "color" | "grid" | "overlay">("cover");
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Refresh image URLs every time cover tab opens (presigned URLs expire after 4hr)
@@ -1152,7 +1159,7 @@ function DesignPanel({
     <div>
       {/* Design sub-tabs */}
       <div className="flex border-b border-stone-100 px-2">
-        {(["cover", "typography", "color", "grid"] as const).map((tab) => {
+        {(["cover", "typography", "color", "grid", "overlay"] as const).map((tab) => {
           const label = tab === "typography" ? "fonts" : tab;
           return (
             <button
@@ -1190,6 +1197,17 @@ function DesignPanel({
               sections={sections}
               eventId={eventId}
               onUploadComplete={onRefreshImages}
+            />
+          );
+        })()}
+        {designTab === "overlay" && (() => {
+          const overlay = normalizeOverlaySettings(settings.overlay);
+          return (
+            <OverlayTab
+              eventId={eventId}
+              overlay={overlay}
+              onChange={(partial) => handleChange({ overlay: { ...overlay, ...partial } })}
+              images={images}
             />
           );
         })()}

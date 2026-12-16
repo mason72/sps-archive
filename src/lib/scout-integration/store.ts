@@ -1013,6 +1013,18 @@ export async function publishPostcard(db: ScoutDb, postcardId: string, target: S
   if (link.published_target && link.published_target !== target) {
     await removeFromTarget(db, ownerId, link.image_id, link.published_target);
   }
+  // Record the target BEFORE the membership that publishes it (Scout booth reels, 2026-12-15).
+  // unpublishPostcard removes only the recorded target, so if anything below fails or Scout's call
+  // times out, the record must already name every scene the photo can be in, or a later DELETE
+  // answers 200 while the photo stays public. The old scene is gone by now, so the record never
+  // points away from a scene the photo is still in. published_at is still set only on success.
+  if (link.published_target !== target) {
+    const { error: intentErr } = await db
+      .from("scout_postcard_links")
+      .update({ published_target: target })
+      .eq("postcard_id", postcardId);
+    if (intentErr) throw intentErr;
+  }
   const { data: tail, error: tailErr } = await db
     .from("section_images")
     .select("sort_order")

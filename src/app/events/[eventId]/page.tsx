@@ -1948,6 +1948,10 @@ export default function EventPage({
           images={allImages.map((img) => ({
             id: img.id,
             thumbnailUrl: img.thumbnailUrl,
+            thumbnailLgUrl: img.thumbnailLgUrl,
+            width: img.width,
+            height: img.height,
+            mediaType: img.mediaType,
             originalFilename: img.originalFilename,
             focalX: img.focalX,
             focalY: img.focalY,

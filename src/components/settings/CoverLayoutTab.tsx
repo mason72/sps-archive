@@ -1010,7 +1010,7 @@ function LogoPreview({
 
 /* ─── Small controls ─── */
 
-function Seg<T extends string>({
+export function Seg<T extends string>({
   label,
   value,
   onChange,
@@ -1047,7 +1047,7 @@ function Seg<T extends string>({
   );
 }
 
-function SliderRow({
+export function SliderRow({
   label,
   valueLabel,
   min,
