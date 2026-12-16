@@ -130,8 +130,10 @@ export async function runOverlayRender(eventId: string, budgetMs: number): Promi
   let pngs: { main: LoadedPng; portrait: LoadedPng | null };
   try {
     pngs = {
-      main: await loadOverlayPng(settings.png!.key),
-      portrait: settings.portraitPng ? await loadOverlayPng(settings.portraitPng.key) : null,
+      main: await loadOverlayPng(settings.png!.key, { pieces: settings.mode === "split" }),
+      portrait: settings.portraitPng
+        ? await loadOverlayPng(settings.portraitPng.key, { pieces: settings.mode === "split" })
+        : null,
     };
   } catch (err) {
     // A storage blip is retried by Inngest (throw). An image that can never

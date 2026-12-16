@@ -53,6 +53,15 @@ describe("overlayHash", () => {
     expect(overlayHash("99999999-2222-3333-4444-555555555555", s)).not.toBe(overlayHash(EV, s));
     expect(overlayHash(EV, { ...s, mode: "logo", sizePct: 20 })).not.toBe(overlayHash(EV, { ...s, mode: "logo", sizePct: 21 }));
   });
+  it("keeps the hash a band look had before split existed (no mass re-render on deploy)", () => {
+    // Computed by origin/main's state.ts (38bd6f6) for this exact look.
+    expect(overlayHash(EV, s)).toBe("99eca9aa19f50809");
+  });
+  it("split is its own look, and ignores the anchor it does not use", () => {
+    const split = { ...s, mode: "split" as const };
+    expect(overlayHash(EV, split)).not.toBe(overlayHash(EV, s));
+    expect(overlayHash(EV, { ...split, anchor: "t" })).toBe(overlayHash(EV, split));
+  });
 });
 
 describe("brandedKey", () => {

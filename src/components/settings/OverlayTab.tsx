@@ -2,7 +2,7 @@
 
 /**
  * Design > Overlay: a frame, band or logo drawn on every photo guests get.
- * The preview lays the PNG out with `placeOverlay`, the same function the
+ * The preview lays the PNG out with `overlayLayers`, the same function the
  * renderer uses, on three of the gallery's own photos (a horizontal, a
  * vertical, and a third shape), so what is shown here is what guests get.
  */
@@ -14,13 +14,14 @@ import {
   LOGO_SIZE_RANGE,
   MARGIN_RANGE,
   OPACITY_RANGE,
-  placeOverlay,
+  overlayLayers,
   placementAsPercent,
   shapeOf,
   type OverlayAnchor,
   type OverlayMode,
 } from "@/lib/overlay/geometry";
 import type { OverlayPng, OverlaySettings } from "@/lib/overlay/settings";
+import type { OverlayPiece } from "@/lib/overlay/pieces";
 import { Seg, SliderRow } from "./CoverLayoutTab";
 
 export interface OverlayPreviewImage {
@@ -35,6 +36,7 @@ export interface OverlayPreviewImage {
 const MODE_COPY: Record<OverlayMode, string> = {
   frame: "Drawn over the whole photo. Best for borders on every edge.",
   band: "A full-width strip on the top or bottom edge. Keeps its shape on vertical photos.",
+  split: "Each piece keeps its own corner or edge, all at one size. For designs with a top and a bottom.",
   logo: "A mark in one spot, sized from the photo's shorter side.",
 };
 
@@ -57,8 +59,11 @@ export function OverlayTab({
   onChange: (partial: Partial<OverlaySettings>) => void;
   images?: OverlayPreviewImage[];
 }) {
-  const mainUrl = usePngUrl(eventId, overlay.png?.key);
-  const portraitUrl = usePngUrl(eventId, overlay.portraitPng?.key);
+  const split = overlay.mode === "split";
+  const main = usePng(eventId, overlay.png?.key, split);
+  const portrait = usePng(eventId, overlay.portraitPng?.key, split);
+  const mainUrl = main.url;
+  const portraitUrl = portrait.url;
   const { status, retry } = useOverlayStatus(eventId, overlay);
 
   return (
@@ -104,7 +109,18 @@ export function OverlayTab({
 
         {overlay.png && (
           <>
-            <OverlayPreview overlay={overlay} mainUrl={mainUrl} portraitUrl={portraitUrl} images={images} />
+            <OverlayPreview
+              overlay={overlay}
+              mainUrl={mainUrl}
+              portraitUrl={portraitUrl}
+              pieces={main.pieces}
+              portraitPieces={portrait.pieces}
+              mainSize={main.size}
+              portraitSize={portrait.size}
+              piecesError={main.piecesError ?? portrait.piecesError}
+              piecesErrorIn={main.piecesError ? "main" : "vertical"}
+              images={images}
+            />
 
             {overlay.enabled && status && <StatusLine status={status} onRetry={retry} />}
 
@@ -116,6 +132,7 @@ export function OverlayTab({
                 options={[
                   { value: "frame", label: "Frame" },
                   { value: "band", label: "Band" },
+                  { value: "split", label: "Split" },
                   { value: "logo", label: "Logo" },
                 ]}
               />
@@ -225,17 +242,45 @@ function OverlayPreview({
   overlay,
   mainUrl,
   portraitUrl,
+  pieces,
+  portraitPieces,
+  mainSize,
+  portraitSize,
+  piecesError,
+  piecesErrorIn,
   images,
 }: {
   overlay: OverlaySettings;
   mainUrl: string | null;
   portraitUrl: string | null;
+  pieces: OverlayPiece[] | null;
+  portraitPieces: OverlayPiece[] | null;
+  mainSize: { width: number; height: number } | null;
+  portraitSize: { width: number; height: number } | null;
+  piecesError: "unreadable" | "retry" | null;
+  piecesErrorIn: "main" | "vertical";
   images?: OverlayPreviewImage[];
 }) {
   const samples = useMemo(() => pickSamples(images), [images]);
   if (!overlay.png || !mainUrl) return null;
   if (samples.length === 0) {
     return <p className="text-[11px] text-stone-400">The preview appears once the gallery has photos.</p>;
+  }
+  // Split draws from the server's pieces, which are in the design's REAL
+  // pixels, so its geometry uses the real size too (the stored one is only
+  // what the browser reported at upload).
+  const split = overlay.mode === "split";
+  const design = split && mainSize ? { ...overlay.png, ...mainSize } : overlay.png;
+  const portraitDesign =
+    split && portraitSize && overlay.portraitPng ? { ...overlay.portraitPng, ...portraitSize } : overlay.portraitPng;
+  if (split && piecesError) {
+    return (
+      <p className="text-[11px] text-red-700">
+        {piecesError === "unreadable"
+          ? `The ${piecesErrorIn === "vertical" ? "vertical-photo image" : "image"} can't be split into pieces (nothing visible in it). Try another file, or another placement.`
+          : "Couldn't read the image's pieces just now. Reopen this tab to try again."}
+      </p>
+    );
   }
   return (
     <div>
@@ -244,18 +289,18 @@ function OverlayPreview({
         {samples.map((img) => {
           const w = img.width!;
           const h = img.height!;
-          const p = placeOverlay({
+          const layers = overlayLayers({
             mode: overlay.mode,
             anchor: overlay.anchor,
             sizePct: overlay.sizePct,
             marginPct: overlay.marginPct,
             photoWidth: w,
             photoHeight: h,
-            png: overlay.png!,
-            portraitPng: overlay.portraitPng ?? null,
+            png: design,
+            portraitPng: portraitDesign ?? null,
+            pieces,
+            portraitPieces,
           });
-          const pct = placementAsPercent(p, w, h);
-          const src = p.source === "portrait" && portraitUrl ? portraitUrl : mainUrl;
           return (
             <div
               key={img.id}
@@ -264,19 +309,40 @@ function OverlayPreview({
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={img.thumbnailLgUrl ?? img.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={src}
-                alt=""
-                className="absolute max-w-none pointer-events-none"
-                style={{
-                  left: `${pct.left}%`,
-                  top: `${pct.top}%`,
-                  width: `${pct.width}%`,
-                  height: `${pct.height}%`,
-                  opacity: overlay.opacityPct / 100,
-                }}
-              />
+              {layers.map((l, i) => {
+                const pct = placementAsPercent(l, w, h);
+                const src = l.source === "portrait" && portraitUrl ? portraitUrl : mainUrl;
+                const d = l.source === "portrait" && portraitDesign ? portraitDesign : design;
+                const crop = l.crop ?? { x: 0, y: 0, width: d.width, height: d.height };
+                // The layer's box clips; the whole design sits inside it, scaled
+                // and shifted so only the crop shows (the renderer's extract).
+                return (
+                  <div
+                    key={i}
+                    className="absolute overflow-hidden pointer-events-none"
+                    style={{
+                      left: `${pct.left}%`,
+                      top: `${pct.top}%`,
+                      width: `${pct.width}%`,
+                      height: `${pct.height}%`,
+                      opacity: overlay.opacityPct / 100,
+                    }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={src}
+                      alt=""
+                      className="absolute max-w-none"
+                      style={{
+                        left: `${(-crop.x / crop.width) * 100}%`,
+                        top: `${(-crop.y / crop.height) * 100}%`,
+                        width: `${(d.width / crop.width) * 100}%`,
+                        height: `${(d.height / crop.height) * 100}%`,
+                      }}
+                    />
+                  </div>
+                );
+              })}
             </div>
           );
         })}
@@ -471,23 +537,63 @@ function AnchorGrid({ value, onChange }: { value: OverlayAnchor; onChange: (a: O
   );
 }
 
-/** Resolve a saved PNG key to a viewable URL. */
-function usePngUrl(eventId: string, key?: string) {
-  const [url, setUrl] = useState<{ key: string; url: string } | null>(null);
+/**
+ * Resolve a saved PNG key to a viewable URL and, for split mode, its pieces.
+ * The pieces come from the server's own loader (the renderer's), never from a
+ * second detector in the browser, so the preview cuts where the photos will.
+ */
+function usePng(eventId: string, key: string | undefined, withPieces: boolean) {
+  const [state, setState] = useState<{
+    key: string;
+    url: string | null;
+    /** When the URL was signed; signed URLs last an hour. */
+    signedAt: number;
+    withPieces: boolean;
+    pieces: OverlayPiece[] | null;
+    /** The design's real size, from the server's decode (split only). */
+    size: { width: number; height: number } | null;
+    piecesError: "unreadable" | "retry" | null;
+  } | null>(null);
   useEffect(() => {
     if (!key) return;
     let cancelled = false;
-    fetch(`/api/events/${eventId}/overlay-png?key=${encodeURIComponent(key)}`)
+    const q = `key=${encodeURIComponent(key)}${withPieces ? "&pieces=1" : ""}`;
+    fetch(`/api/events/${eventId}/overlay-png?${q}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!cancelled && d?.url) setUrl({ key, url: d.url });
+        if (cancelled || !d?.url) return;
+        setState((prev) => {
+          // Same image, same URL: switching modes must not reload (and flash)
+          // it, while the old signature still has a good while left.
+          const keep = prev?.key === key && prev.url && Date.now() - prev.signedAt < 45 * 60_000;
+          return {
+            key,
+            url: keep ? prev.url : d.url,
+            signedAt: keep ? prev.signedAt : Date.now(),
+            withPieces,
+            pieces: Array.isArray(d.pieces) ? d.pieces : null,
+            size:
+              typeof d.width === "number" && typeof d.height === "number"
+                ? { width: d.width, height: d.height }
+                : null,
+            piecesError: d.piecesError === "unreadable" || d.piecesError === "retry" ? d.piecesError : null,
+          };
+        });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [eventId, key]);
-  return key && url?.key === key ? url.url : null;
+  }, [eventId, key, withPieces]);
+  const current = key && state?.key === key ? state : null;
+  // Pieces asked for under another mode are not trusted to be loaded.
+  const fresh = current && current.withPieces === withPieces ? current : null;
+  return {
+    url: current?.url ?? null,
+    pieces: fresh?.pieces ?? null,
+    size: fresh?.size ?? null,
+    piecesError: fresh?.piecesError ?? null,
+  };
 }
 
 /** Share of fully transparent pixels, sampled on a small canvas. */
