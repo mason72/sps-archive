@@ -66,4 +66,9 @@ describe("staleBrandedKeys", () => {
     expect(staleBrandedKeys(EV, [{ key: key(NEW, "full", A), lastModified: old }], rows, now, NEW)).toEqual([]);
     expect(staleBrandedKeys(EV, [{ key: key(NEW, "full", A), lastModified: old }], rows, now, null)).toEqual([key(NEW, "full", A)]);
   });
+
+  it("still clears the live look's copies of a photo that left the gallery", () => {
+    const rows = new Map([[A, NEW]]);
+    expect(staleBrandedKeys(EV, [{ key: key(NEW, "full", B), lastModified: old }], rows, now, NEW)).toEqual([key(NEW, "full", B)]);
+  });
 });

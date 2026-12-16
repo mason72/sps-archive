@@ -7,8 +7,8 @@
  * last render, so a guest with the gallery open on the old look keeps working.
  * Rules that make it safe:
  *   1. A copy is kept when its photo's row (in THIS event) names its hash.
- *   2. Copies of the CURRENT look are never deleted: the render job uploads a
- *      copy BEFORE it writes the hash on the row.
+ *   2. Copies of the CURRENT look are never deleted for a photo still in the
+ *      gallery: the render job uploads a copy BEFORE it writes the row.
  *   3. A copy written in the last hour is kept whatever the rows say.
  *   4. It never runs at the same time as a render (one Inngest lane), so the
  *      rows it reads cannot be half-way through a render.
@@ -36,9 +36,12 @@ export function staleBrandedKeys(
     // Anything not shaped like a branded copy of THIS event is left alone.
     if (!m || m[1].toLowerCase() !== eventId.toLowerCase()) continue;
     const [, , hash, , imageId] = m;
-    if (hash === liveHash) continue;
+    const id = imageId.toLowerCase();
+    // The look in force is kept for every photo still in this gallery; a
+    // photo that left (moved, deleted) has no use for any copy here.
+    if (hash === liveHash && rowHashById.has(id)) continue;
     if (!o.lastModified || now - o.lastModified.getTime() < CLEANUP_MIN_AGE_MS) continue;
-    if (rowHashById.get(imageId.toLowerCase()) === hash) continue;
+    if (rowHashById.get(id) === hash) continue;
     out.push(o.key);
   }
   return out;

@@ -8,7 +8,7 @@
  * so the frame is identical at every size (text scales with the photo).
  */
 import sharp from "sharp";
-import { getObjectBuffer, getThumbnailKey, isR2NotFound, uploadToR2 } from "@/lib/r2/client";
+import { getObjectBuffer, getObjectSize, getThumbnailKey, isR2NotFound, uploadToR2 } from "@/lib/r2/client";
 import { isUndecodableImageError } from "@/lib/thumbnails/generate";
 import { placeOverlay, type OverlayPlacement } from "./geometry";
 import type { OverlaySettings } from "./settings";
@@ -50,15 +50,18 @@ export class OverlayPngUnusable extends Error {
  * size wins over the stored one.
  */
 export async function loadOverlayPng(key: string): Promise<LoadedPng> {
+  // Size first, by a typed answer (null = no such object), never by matching
+  // an error's wording. Any other failure is a storage blip: thrown, retried.
+  const size = await getObjectSize(key);
+  if (size === null) throw new OverlayPngUnusable(`overlay image ${key} is missing`);
+  if (size > MAX_PNG_BYTES) throw new OverlayPngUnusable(`overlay image ${key} is too large (${size} bytes)`);
   let raw: Buffer;
   try {
-    raw = await getObjectBuffer(key, MAX_PNG_BYTES);
+    raw = await getObjectBuffer(key);
   } catch (err) {
+    // Deleted between the size check and the read.
     if (isR2NotFound(err)) throw new OverlayPngUnusable(`overlay image ${key} is missing`);
-    if (err instanceof Error && err.message.includes("exceeds")) {
-      throw new OverlayPngUnusable(`overlay image ${key} is too large`);
-    }
-    throw err; // a storage blip: the caller retries
+    throw err;
   }
   try {
     const buffer = await sharp(raw).toColourspace("srgb").ensureAlpha().png().toBuffer();

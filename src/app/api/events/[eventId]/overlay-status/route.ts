@@ -48,8 +48,7 @@ export async function GET(
     const progress = await overlayProgress(supabase, eventId, live.hash);
     const png = live.settings.png;
     const pngMissing = !live.broken && !!png && (await getObjectSize(png.key)) === null;
-    const owed = progress.total - progress.current - progress.failed;
-    if (owed > 0 && !live.broken && !pngMissing) requestOverlayRender(eventId);
+    if (progress.owed > 0 && !live.broken && !pngMissing) requestOverlayRender(eventId);
     return NextResponse.json({
       live: true,
       ...progress,

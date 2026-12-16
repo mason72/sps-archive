@@ -294,6 +294,8 @@ interface OverlayStatus {
   missing?: number;
   /** Photos the job gave up on for this look (they keep any earlier copy). */
   failed?: number;
+  /** Photos the job still has to render (the server's own count). */
+  owed?: number;
   /** The saved image is not this gallery's (e.g. carried over by a duplicate). */
   broken?: boolean;
   /** The saved image is gone from storage. */
@@ -304,7 +306,7 @@ interface OverlayStatus {
 function settled(s: OverlayStatus | null): boolean {
   if (!s?.live) return false;
   if (s.broken || s.pngMissing) return true;
-  return (s.current ?? 0) + (s.failed ?? 0) >= (s.total ?? 0);
+  return s.owed === 0;
 }
 
 /** Polls the render progress while the overlay is on and not finished. */

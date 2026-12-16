@@ -6,6 +6,7 @@ import sharp from "sharp";
 const bucket = new Map<string, Buffer>();
 vi.mock("@/lib/r2/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/r2/client")>()),
+  getObjectSize: async (key: string) => bucket.get(key)?.length ?? null,
   getObjectBuffer: async (key: string) => {
     const b = bucket.get(key);
     if (!b) throw Object.assign(new Error("not found"), { name: "NoSuchKey" });
@@ -129,5 +130,10 @@ describe("loadOverlayPng", () => {
   it("calls an image sharp cannot read unusable", async () => {
     bucket.set("junk.png", Buffer.from("this is not a png"));
     await expect(loadOverlayPng("junk.png")).rejects.toBeInstanceOf(OverlayPngUnusable);
+  });
+
+  it("calls an image over the size limit unusable without downloading it", async () => {
+    bucket.set("huge.png", Buffer.alloc(21 * 1024 * 1024));
+    await expect(loadOverlayPng("huge.png")).rejects.toThrow(/too large/);
   });
 });

@@ -61,9 +61,16 @@ export interface OverlayProgress {
   missing: number;
   /** How many the job gave up on for this look (guests see their previous copy, if any). */
   failed: number;
+  /** How many the job still has to render: the panel is settled at 0. */
+  owed: number;
 }
 
-/** Counted for the Design panel. Three head counts; throws on a failed read. */
+/**
+ * Counted for the Design panel. Head counts; throws on a failed read. `owed`
+ * is counted with the same owed() the job uses, never derived by subtraction,
+ * so the panel and the job cannot disagree about "done". (A subtraction
+ * missed photos with no copy at all: `neq` is never true on a NULL column.)
+ */
 export async function overlayProgress(db: Db, eventId: string, hash: string): Promise<OverlayProgress> {
   const base = () =>
     db
@@ -80,13 +87,14 @@ export async function overlayProgress(db: Db, eventId: string, hash: string): Pr
     if (error) throw new Error(`overlay progress count failed (HTTP ${status}): ${error.message}`);
     return count ?? 0;
   };
-  const [total, current, missing, failed] = await Promise.all([
+  const [total, current, missing, failed, owedCount] = await Promise.all([
     read(base()),
     read(base().eq("overlay_hash", hash)),
     read(base().is("overlay_hash", null)),
-    read(base().eq("overlay_failed_hash", hash).neq("overlay_hash", hash)),
+    read(base().eq("overlay_failed_hash", hash).or(`overlay_hash.is.null,overlay_hash.neq.${hash}`)),
+    read(owed(base(), hash)),
   ]);
-  return { total, current, missing, failed };
+  return { total, current, missing, failed, owed: owedCount };
 }
 
 export interface RunResult {
@@ -188,12 +196,14 @@ export async function runOverlayRender(eventId: string, budgetMs: number): Promi
         firstErr ??= err;
       }
     }
-    failed++;
     const { error: markErr } = await db
       .from("images")
       .update({ overlay_failed_hash: hash })
       .eq("id", row.id)
       .eq("event_id", eventId);
+    // Counted only once recorded: an unrecorded failure is still owed, and
+    // must not count as progress that re-fires the job for it.
+    if (!markErr) failed++;
     await reportSystemError("overlay.render-photo", firstErr, {
       eventId,
       imageId: row.id,

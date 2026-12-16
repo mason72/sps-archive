@@ -846,14 +846,15 @@ export const coverRaster = inngest.createFunction(
 const OVERLAY_BUDGET_MS = 8 * 60 * 1000;
 
 /**
- * Render and cleanup share ONE lane, account-wide: never two at once, of
- * either kind. Cleanup decides from the rows which copies nothing names, and
+ * Render and cleanup share ONE lane per Inngest environment: never two at
+ * once, of either kind. Per environment, not account-wide: an account-wide
+ * key would let a stuck preview (branch environment) block production. Cleanup decides from the rows which copies nothing names, and
  * the render job uploads a copy before it writes the row, so the two must
  * never overlap (a cleanup reading the rows mid-render could delete a copy
  * the render is about to name; review of 613e408). One lane also keeps the
  * overlay to one of the free plan's 5 concurrent steps.
  */
-const OVERLAY_LANE = { scope: "account" as const, key: '"overlay-lane"', limit: 1 };
+const OVERLAY_LANE = { scope: "env" as const, key: '"overlay-lane"', limit: 1 };
 
 export const overlayRender = inngest.createFunction(
   {

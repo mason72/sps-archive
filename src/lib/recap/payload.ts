@@ -298,12 +298,19 @@ export async function resolveRecap(
   } else {
     aiAll = await readAi(null);
   }
-  const aiWant = Math.min(8, aiAll.length);
-  const aiStep = aiWant ? Math.max(1, Math.floor(aiAll.length / aiWant)) : 1;
-  const aiPicked = Array.from({ length: aiWant }, (_, i) => aiAll[i * aiStep]).filter(Boolean);
-  const aiKeys = await guestThumbKeys(supabase, aiPicked);
+  // Spread a few spares across the set, drop what guests may not see, THEN
+  // take eight evenly from what is left, so held-back renders do not shrink
+  // the strip (24 ids at most: one PostgREST read).
+  const spareWant = Math.min(24, aiAll.length);
+  const spareStep = spareWant ? Math.max(1, Math.floor(aiAll.length / spareWant)) : 1;
+  const spares = Array.from({ length: spareWant }, (_, i) => aiAll[i * spareStep]).filter(Boolean);
+  const aiKeys = await guestThumbKeys(supabase, spares);
+  const visible = spares.filter((t) => aiKeys.get(t.id));
+  const aiWant = Math.min(8, visible.length);
+  const aiStep = aiWant ? Math.max(1, Math.floor(visible.length / aiWant)) : 1;
+  const aiPicked = Array.from({ length: aiWant }, (_, i) => visible[i * aiStep]).filter(Boolean);
   const aiLeads: RecapLeadFrame[] = await Promise.all(
-    aiPicked.filter((t) => aiKeys.get(t.id)).map(async (t) => ({
+    aiPicked.map(async (t) => ({
       id: t.id,
       url: await getPresignedDownloadUrl(aiKeys.get(t.id)!, 3600),
       width: t.width,

@@ -135,7 +135,13 @@ export async function POST(request: NextRequest) {
       // the old copy is cleared by that gallery's overlay cleanup).
       const { error: updateError } = await supabase
         .from("images")
-        .update({ event_id: target.event_id, stack_id: null, stack_rank: null, overlay_hash: null })
+        .update({
+          event_id: target.event_id,
+          stack_id: null,
+          stack_rank: null,
+          overlay_hash: null,
+          overlay_failed_hash: null,
+        })
         .in("id", ownedIds);
       if (updateError) throw updateError;
       requestOverlayRender(target.event_id);

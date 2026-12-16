@@ -22,15 +22,20 @@ export async function guestThumbKeys(
   const out = new Map<string, string | null>();
   if (photos.length === 0) return out;
 
-  const ids = photos.map((p) => p.id);
-  const { data: rows, error } = await db
-    .from("images")
-    .select("id, event_id, media_type, overlay_hash")
-    .in("id", ids);
-  if (error) throw new Error(`guestThumbKeys: image read failed: ${error.message}`);
-  const byId = new Map((rows ?? []).map((r) => [r.id, r]));
+  // In chunks of 100: an `in()` list is a GET URL, and ~500 uuids fail.
+  const rows: { id: string; event_id: string; media_type: string | null; overlay_hash: string | null }[] = [];
+  for (let i = 0; i < photos.length; i += 100) {
+    const ids = photos.slice(i, i + 100).map((p) => p.id);
+    const { data, error } = await db
+      .from("images")
+      .select("id, event_id, media_type, overlay_hash")
+      .in("id", ids);
+    if (error) throw new Error(`guestThumbKeys: image read failed: ${error.message}`);
+    rows.push(...(data ?? []));
+  }
+  const byId = new Map(rows.map((r) => [r.id, r]));
 
-  const eventIds = [...new Set((rows ?? []).map((r) => r.event_id))];
+  const eventIds = [...new Set(rows.map((r) => r.event_id))];
   const { data: events, error: evErr } = await db
     .from("events")
     .select("id, settings")
