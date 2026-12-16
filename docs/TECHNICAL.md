@@ -1089,7 +1089,7 @@ A gallery can put a PNG over every photo guests get: a holiday frame, a band alo
 
 **Design panel** (`src/components/settings/OverlayTab.tsx`): switch, PNG picker (warns when a frame or band PNG is less than 5% transparent), live preview on three of the gallery's own photos (one per shape), placement controls, and a status line polled from `GET /api/events/<id>/overlay-status`: progress, "N could not be framed" with Retry, and a red line when the image is gone or belongs to another gallery.
 
-**Not covered (open decisions, 2026-12-15):** the cover hero, mosaic cover, email cover and link-preview (OG) image still use clean photos. A frame drawn into a cropped hero may look wrong, so these need a product call.
+**Covers stay clean, by decision (Mason, 2026-12-15):** the cover hero, mosaic cover, email cover and link-preview (OG) image use the clean photo while an overlay is live. The band is drawn for a whole photo, and in a hero cropped to a strip it is cut in half or lands mid-frame. The accepted cost: the one cover photo can be saved clean, full size, from the hero.
 
 **Cost:** branded copies roughly double a gallery's R2 storage while live (estimate: full copies at q90 measured 4.6-4.7 MB against 5.0-5.6 MB originals on two DWT-sized frames). Render time measured 1.6-4.0 s per photo on a Mac including download; on Vercel, unmeasured.
 
