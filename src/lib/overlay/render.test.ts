@@ -170,6 +170,30 @@ describe("loadOverlayPng", () => {
     await expect(loadOverlayPng("junk.png")).rejects.toBeInstanceOf(OverlayPngUnusable);
   });
 
+  it("refuses a blank design for split, which would draw nothing and mark photos framed", async () => {
+    const blank = await sharp({
+      create: { width: 60, height: 40, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    })
+      .png()
+      .toBuffer();
+    bucket.set("blank.png", blank);
+    await expect(loadOverlayPng("blank.png", { pieces: true })).rejects.toBeInstanceOf(OverlayPngUnusable);
+    // The same file is still loadable for the other modes, as before split.
+    await expect(loadOverlayPng("blank.png")).resolves.toMatchObject({ width: 60, height: 40 });
+  });
+
+  it("keeps big frame designs working: the split pixel cap does not apply to other modes", async () => {
+    // 12,000 × 9,000 = 108 MP, over the split cap, mostly transparent so it is small on disk.
+    const big = await sharp({
+      create: { width: 12000, height: 9000, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    })
+      .png({ compressionLevel: 9 })
+      .toBuffer();
+    bucket.set("big.png", big);
+    await expect(loadOverlayPng("big.png")).resolves.toMatchObject({ width: 12000, height: 9000 });
+    await expect(loadOverlayPng("big.png", { pieces: true })).rejects.toBeInstanceOf(OverlayPngUnusable);
+  }, 30000);
+
   it("calls an image over the size limit unusable without downloading it", async () => {
     bucket.set("huge.png", Buffer.alloc(21 * 1024 * 1024));
     await expect(loadOverlayPng("huge.png")).rejects.toThrow(/too large/);

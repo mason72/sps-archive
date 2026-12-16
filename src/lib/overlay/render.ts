@@ -52,11 +52,13 @@ export function cutPieces(buffer: Buffer, pieces: OverlayPiece[]): Promise<Buffe
 }
 
 /**
- * A design bigger than this many pixels is refused before it is decoded: a
- * mostly transparent 16k × 16k PNG fits the 10 MB upload limit and would
- * decode to about 1 GB in a function. 40 MP is far past any real overlay.
+ * Split only: a design bigger than this many pixels is refused before it is
+ * decoded for its pieces (the panel's request decodes it in a function, and
+ * a mostly transparent 16k × 16k PNG fits the 10 MB upload limit). Frame,
+ * band and logo keep sharp's own limit, as before split existed: a frame
+ * drawn at camera size (45 to 60 MP) must keep working (review, 2026-12-16).
  */
-const MAX_PNG_PIXELS = 40_000_000;
+const MAX_SPLIT_PNG_PIXELS = 100_000_000;
 
 /**
  * The pieces of a design, from its bytes. The ONE reader for the renderer and
@@ -98,7 +100,7 @@ export class OverlayPngUnusable extends Error {
  */
 export async function loadOverlayPng(
   key: string,
-  opts: { pieces?: boolean } = {}
+  opts: { pieces?: boolean; cuts?: boolean } = {}
 ): Promise<LoadedPng> {
   // Size first, by a typed answer (null = no such object), never by matching
   // an error's wording. Any other failure is a storage blip: thrown, retried.
@@ -114,7 +116,7 @@ export async function loadOverlayPng(
     throw err;
   }
   try {
-    const buffer = await sharp(raw, { limitInputPixels: MAX_PNG_PIXELS })
+    const buffer = await sharp(raw, opts.pieces ? { limitInputPixels: MAX_SPLIT_PNG_PIXELS } : {})
       .toColourspace("srgb")
       .ensureAlpha()
       .png()
@@ -124,7 +126,10 @@ export async function loadOverlayPng(
     const loaded: LoadedPng = { buffer, width: meta.width, height: meta.height };
     if (opts.pieces) {
       loaded.pieces = await overlayPieces(buffer, meta.width, meta.height);
-      loaded.cuts = await cutPieces(buffer, loaded.pieces);
+      // No visible ink means split would draw nothing and mark every photo
+      // framed: refuse it like any unusable design (review, 2026-12-16).
+      if (loaded.pieces.length === 0) throw new Error("no visible pieces");
+      if (opts.cuts !== false) loaded.cuts = await cutPieces(buffer, loaded.pieces);
     }
     return loaded;
   } catch (err) {

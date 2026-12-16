@@ -160,10 +160,12 @@ export function findOverlayPieces(
 
 /**
  * Which edge a span belongs to. Touching one edge wins; touching both means
- * centered. Touching neither: the span straddling the center is centered,
- * anything else belongs to its nearer half, so a title floating just above a
- * bottom swoosh stays down with it on a tall photo instead of drifting to
- * the middle (review, 2026-12-16).
+ * centered. Touching neither: a span straddling the center is centered, and
+ * any other goes to whichever is nearer, its own edge or the centerline. So a
+ * title floating just above a bottom swoosh stays down with it on a tall
+ * photo, and a logo and title side by side near the middle stay together on
+ * a wide one instead of being pulled to opposite sides (reviews, 2026-12-16).
+ * A tie goes to the edge.
  */
 function side<T extends string>(start: number, end: number, size: number, near: T, mid: T, far: T): T {
   const tol = size * EDGE_TOLERANCE;
@@ -173,7 +175,8 @@ function side<T extends string>(start: number, end: number, size: number, near: 
   if (atFar && !atNear) return far;
   if (atNear && atFar) return mid;
   if (start < size / 2 && end > size / 2) return mid;
-  return end <= size / 2 ? near : far;
+  if (end <= size / 2) return size / 2 - end < start ? mid : near;
+  return start - size / 2 < size - end ? mid : far;
 }
 
 function dilate(mask: Uint8Array, width: number, height: number, r: number): Uint8Array {

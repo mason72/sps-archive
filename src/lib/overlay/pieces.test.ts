@@ -119,12 +119,23 @@ describe("findOverlayPieces", () => {
   it("keeps a piece floating just above the bottom with the bottom, not the middle", () => {
     // A title (not touching any edge) above a swoosh that runs along the bottom.
     const a = grid(300, 200, [
-      [100, 140, 200, 160],
+      [100, 150, 200, 170],
       [0, 190, 300, 200],
     ]);
     const pieces = findOverlayPieces(a, 300, 200, 300, 200);
     expect(pieces).toHaveLength(2);
     expect(pieces[0]).toMatchObject({ col: "center", row: "bottom" });
+  });
+
+  it("keeps a logo and a title side by side near the middle together, not pulled apart", () => {
+    // Logo 0.10–0.45 of the width, title 0.55–0.90, both mid-height, touching no edge.
+    const a = grid(400, 200, [
+      [40, 90, 180, 110],
+      [220, 90, 360, 110],
+    ]);
+    const pieces = findOverlayPieces(a, 400, 200, 400, 200);
+    expect(pieces).toHaveLength(2);
+    expect(pieces.map((p) => p.col)).toEqual(["center", "center"]);
   });
 
   it("gives up on a texture of thousands of islands at once, as one whole piece", () => {

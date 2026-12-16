@@ -118,6 +118,7 @@ export function OverlayTab({
               mainSize={main.size}
               portraitSize={portrait.size}
               piecesError={main.piecesError ?? portrait.piecesError}
+              piecesErrorIn={main.piecesError ? "main" : "vertical"}
               images={images}
             />
 
@@ -246,6 +247,7 @@ function OverlayPreview({
   mainSize,
   portraitSize,
   piecesError,
+  piecesErrorIn,
   images,
 }: {
   overlay: OverlaySettings;
@@ -256,6 +258,7 @@ function OverlayPreview({
   mainSize: { width: number; height: number } | null;
   portraitSize: { width: number; height: number } | null;
   piecesError: "unreadable" | "retry" | null;
+  piecesErrorIn: "main" | "vertical";
   images?: OverlayPreviewImage[];
 }) {
   const samples = useMemo(() => pickSamples(images), [images]);
@@ -274,7 +277,7 @@ function OverlayPreview({
     return (
       <p className="text-[11px] text-red-700">
         {piecesError === "unreadable"
-          ? "This image can't be split into pieces. Try another file, or another placement."
+          ? `The ${piecesErrorIn === "vertical" ? "vertical-photo image" : "image"} can't be split into pieces (nothing visible in it). Try another file, or another placement.`
           : "Couldn't read the image's pieces just now. Reopen this tab to try again."}
       </p>
     );
@@ -543,6 +546,8 @@ function usePng(eventId: string, key: string | undefined, withPieces: boolean) {
   const [state, setState] = useState<{
     key: string;
     url: string | null;
+    /** When the URL was signed; signed URLs last an hour. */
+    signedAt: number;
     withPieces: boolean;
     pieces: OverlayPiece[] | null;
     /** The design's real size, from the server's decode (split only). */
@@ -557,18 +562,23 @@ function usePng(eventId: string, key: string | undefined, withPieces: boolean) {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (cancelled || !d?.url) return;
-        setState((prev) => ({
-          key,
-          // Same image, same URL: switching modes must not reload (and flash) it.
-          url: prev?.key === key && prev.url ? prev.url : d.url,
-          withPieces,
-          pieces: Array.isArray(d.pieces) ? d.pieces : null,
-          size:
-            typeof d.width === "number" && typeof d.height === "number"
-              ? { width: d.width, height: d.height }
-              : null,
-          piecesError: d.piecesError === "unreadable" || d.piecesError === "retry" ? d.piecesError : null,
-        }));
+        setState((prev) => {
+          // Same image, same URL: switching modes must not reload (and flash)
+          // it, while the old signature still has a good while left.
+          const keep = prev?.key === key && prev.url && Date.now() - prev.signedAt < 45 * 60_000;
+          return {
+            key,
+            url: keep ? prev.url : d.url,
+            signedAt: keep ? prev.signedAt : Date.now(),
+            withPieces,
+            pieces: Array.isArray(d.pieces) ? d.pieces : null,
+            size:
+              typeof d.width === "number" && typeof d.height === "number"
+                ? { width: d.width, height: d.height }
+                : null,
+            piecesError: d.piecesError === "unreadable" || d.piecesError === "retry" ? d.piecesError : null,
+          };
+        });
       })
       .catch(() => {});
     return () => {

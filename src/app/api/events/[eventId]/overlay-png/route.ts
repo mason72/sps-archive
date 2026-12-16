@@ -104,7 +104,7 @@ export async function GET(
     // pixels, and the stored size is only what the browser reported at upload.
     // A failure keeps the URL (the panel still shows the image) and says why.
     try {
-      const png = await loadOverlayPng(key, { pieces: true });
+      const png = await loadOverlayPng(key, { pieces: true, cuts: false });
       return NextResponse.json({ url, pieces: png.pieces, width: png.width, height: png.height });
     } catch (err) {
       if (err instanceof OverlayPngUnusable) {
