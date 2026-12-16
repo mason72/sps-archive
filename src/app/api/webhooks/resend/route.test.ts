@@ -113,6 +113,16 @@ describe("POST /api/webhooks/resend", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("sends the alert to the account's chosen alert address when it has one", async () => {
+    h.db!.tables.user_profiles = [
+      { user_id: "someone-else", alert_email: "wrong@studio.test" },
+      { user_id: "me", alert_email: "mason@studio.test" },
+    ];
+    await POST(signed(ev("email.bounced", { bounce: { message: "No such user" } })));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).to).toEqual(["mason@studio.test"]);
+  });
+
   it("a late 'delivered' never overwrites a bounce", async () => {
     row().status = "bounced";
     await POST(signed(ev("email.delivered")));

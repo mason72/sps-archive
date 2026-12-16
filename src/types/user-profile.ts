@@ -16,6 +16,8 @@ export interface UserProfile {
   location: string | null;
   branding: Branding;
   galleryDefaults: Record<string, unknown>;
+  /** Where bounce alerts go; null = the sign-in email (migration 111). */
+  alertEmail: string | null;
   createdAt: string;
   updatedAt: string;
 }

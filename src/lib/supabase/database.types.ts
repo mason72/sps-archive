@@ -2176,6 +2176,7 @@ export type Database = {
       }
       user_profiles: {
         Row: {
+          alert_email: string | null
           bio: string | null
           branding: Json
           business_name: string | null
@@ -2191,6 +2192,7 @@ export type Database = {
           website: string | null
         }
         Insert: {
+          alert_email?: string | null
           bio?: string | null
           branding?: Json
           business_name?: string | null
@@ -2206,6 +2208,7 @@ export type Database = {
           website?: string | null
         }
         Update: {
+          alert_email?: string | null
           bio?: string | null
           branding?: Json
           business_name?: string | null

@@ -139,3 +139,24 @@ export function deliveryLabel(status: DeliveryStatus | "legacy"): string {
       return "Failed";
   }
 }
+
+/**
+ * The account's "alerts go to" address, as typed. Blank means "use my sign-in
+ * email" (stored as null). The same shape the database constraint enforces
+ * (migration 111), so the screen, the API and the column agree.
+ */
+export function normalizeAlertEmail(raw: unknown): { ok: true; value: string | null } | { ok: false } {
+  if (raw === null || raw === undefined) return { ok: true, value: null };
+  if (typeof raw !== "string") return { ok: false };
+  const value = raw.trim();
+  if (value === "") return { ok: true, value: null };
+  if (value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { ok: false };
+  return { ok: true, value };
+}
+
+/** Where a bounce alert goes: the account's alert address, else its sign-in email. */
+export function alertRecipient(alertEmail: string | null | undefined, signInEmail: string | null | undefined): string | null {
+  const chosen = normalizeAlertEmail(alertEmail ?? null);
+  if (chosen.ok && chosen.value) return chosen.value;
+  return signInEmail?.trim() || null;
+}

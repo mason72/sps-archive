@@ -1,7 +1,7 @@
 import type { createServiceClient } from "@/lib/supabase/server";
 import { renderEmailShell } from "@/lib/email/shell";
 import { reportSystemError } from "@/lib/monitoring/report";
-import { deliveryLabel, type DeliveryStatus } from "@/lib/email/deliveries";
+import { alertRecipient, deliveryLabel, type DeliveryStatus } from "@/lib/email/deliveries";
 
 type Db = ReturnType<typeof createServiceClient>;
 
@@ -35,7 +35,8 @@ ${input.detail ? `<p style="color:#78716c;font-size:13px;">The receiving server 
 }
 
 /**
- * Tell the gallery's owner that one recipient did not get their email. Called
+ * Tell the gallery's owner (at their "alerts go to" address, else their
+ * sign-in email) that one recipient did not get their email. Called
  * by the Resend webhook only after it has CLAIMED the row's `alerted_at`, so
  * each failed delivery alerts at most once. Never throws: a failed alert is
  * reported, and the delivery status itself is already stored.
@@ -72,8 +73,17 @@ export async function sendBounceAlert(
       eventName = event?.name ?? null;
     }
 
+    // The account's "alerts go to" address (migration 111) wins; blank or
+    // unreadable falls back to the sign-in email, the old behavior, so a
+    // failed profile read never drops the alert.
+    const { data: profile, error: profileError } = await db
+      .from("user_profiles")
+      .select("alert_email")
+      .eq("user_id", row.user_id)
+      .maybeSingle();
+    if (profileError) void reportSystemError("emails.bounce-alert.profile", profileError, { userId: row.user_id });
     const { data: owner } = await db.auth.admin.getUserById(row.user_id);
-    const ownerEmail = owner?.user?.email;
+    const ownerEmail = alertRecipient(profile?.alert_email, owner?.user?.email);
     if (!ownerEmail) return;
 
     const link = send?.event_id ? `${appUrl}/events/${send.event_id}/share#sent` : `${appUrl}/`;
