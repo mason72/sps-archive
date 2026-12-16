@@ -212,34 +212,43 @@ export function overlayLayers(input: {
   const fits = Math.min(pw / png.width, ph / png.height);
   const fullWidth = pw / png.width;
   if (fullWidth <= fits) return layout(fullWidth);
-  if (apartAndInside(layout(fullWidth), ph)) return layout(fullWidth);
-  // Largest scale in [fits, fullWidth] that keeps pieces apart and inside.
+  // How far apart each pair must stay: the gap it has when the whole design
+  // fits, up to 3% of the photo's height. So a backed-off panorama keeps a
+  // visible gap between its corner branch and bottom band rather than
+  // stopping where they touch (review, 2026-12-16); pieces that sit close in
+  // the design may stay as close as they were.
+  const atFit = layout(fits);
+  const tol = 1e-6 * Math.max(pw, ph); // floating-point only, never a real overlap
+  const need = atFit.map((a, i) => atFit.map((b, j) => (i < j ? Math.min(gapBetween(a, b), 0.03 * ph) : 0)));
+  const ok = (layers: OverlayLayer[]) => {
+    for (const a of layers) {
+      if (a.top < -tol || a.top + a.height > ph + tol) return false;
+    }
+    for (let i = 0; i < layers.length; i++) {
+      for (let j = i + 1; j < layers.length; j++) {
+        if (gapBetween(layers[i], layers[j]) < need[i][j] - tol) return false;
+      }
+    }
+    return true;
+  };
+  if (ok(layout(fullWidth))) return layout(fullWidth);
+  // Largest scale in [fits, fullWidth] that passes; `lo` only ever holds the
+  // fit scale or a scale that passed, so the answer is always valid.
   let lo = fits;
   let hi = fullWidth;
   for (let i = 0; i < 30; i++) {
     const mid = (lo + hi) / 2;
-    if (apartAndInside(layout(mid), ph)) lo = mid;
+    if (ok(layout(mid))) lo = mid;
     else hi = mid;
   }
   return layout(lo);
 }
 
-/** No two layers overlap, and each lies within the photo's height. */
-function apartAndInside(layers: OverlayLayer[], photoHeight: number): boolean {
-  const eps = 0.5; // pieces that touch exactly in the design may round into a hair's overlap
-  for (const a of layers) {
-    if (a.top < -eps || a.top + a.height > photoHeight + eps) return false;
-  }
-  for (let i = 0; i < layers.length; i++) {
-    for (let j = i + 1; j < layers.length; j++) {
-      const a = layers[i];
-      const b = layers[j];
-      const overlapX = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
-      const overlapY = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
-      if (overlapX > eps && overlapY > eps) return false;
-    }
-  }
-  return true;
+/** Clear space between two boxes: positive apart, zero touching, negative overlapping. */
+function gapBetween(a: OverlayPlacement, b: OverlayPlacement): number {
+  const gapX = Math.max(b.left - (a.left + a.width), a.left - (b.left + b.width));
+  const gapY = Math.max(b.top - (a.top + a.height), a.top - (b.top + b.height));
+  return Math.max(gapX, gapY);
 }
 
 /**

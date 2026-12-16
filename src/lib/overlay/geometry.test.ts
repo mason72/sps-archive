@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { overlayLayers, placeOverlay, placementAsPercent, shapeOf } from "./geometry";
-import type { OverlayPiece } from "./pieces";
+import { findOverlayPieces, type OverlayPiece } from "./pieces";
 
 // The Davis Wright Tremaine holiday frame: 1536×1024, transparent above a
 // script band along the bottom quarter.
@@ -163,12 +163,55 @@ describe("overlayLayers: split", () => {
     const ls = overlayLayers({ ...split, photoWidth: w, photoHeight: h });
     const [tr, bottom] = ls;
     // Full width would need 5.86x and stack 320 + 428 design px into 4,383 px.
-    // The largest scale that fits both is 3000 / 748 (the two heights).
-    expect(scaleOf(tr)).toBeCloseTo(3000 / 748, 2); // within the half-pixel rounding allowance
+    // The largest scale that fits both AND keeps a 3% gap (90 px) between them
+    // is (3000 - 90) / 748: they never end up touching.
+    expect(scaleOf(tr)).toBeCloseTo(2910 / 748, 4);
     expect(scaleOf(tr)).toBeGreaterThanOrEqual(Math.min(w / 1536, h / 1024));
-    expect(tr.top + tr.height).toBeLessThanOrEqual(bottom.top + 0.5);
+    expect(bottom.top - (tr.top + tr.height)).toBeGreaterThanOrEqual(90 - 0.01);
     expect(bottom.top + bottom.height).toBeCloseTo(h);
     expect(scaleOf(bottom)).toBeCloseTo(scaleOf(tr), 9);
+  });
+
+  it("on any design and any photo: pieces stay apart, inside the photo, never below the fit scale", () => {
+    // Random designs cut by the real detector, then random photo shapes from
+    // tall to panoramic. Deterministic generator, so a failure reproduces.
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+    for (let d = 0; d < 60; d++) {
+      const [gw, gh] = [120, 80];
+      const rects: [number, number, number, number][] = [];
+      for (let k = 0; k < 1 + Math.floor(rnd() * 4); k++) {
+        const x = Math.floor(rnd() * 100);
+        const y = Math.floor(rnd() * 70);
+        rects.push([x, y, Math.min(gw, x + 2 + Math.floor(rnd() * 40)), Math.min(gh, y + 2 + Math.floor(rnd() * 25))]);
+      }
+      const alpha = new Uint8Array(gw * gh);
+      for (const [x0, y0, x1, y1] of rects) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) alpha[y * gw + x] = 255;
+      const dp = findOverlayPieces(alpha, gw, gh, gw * 4, gh * 4);
+      const png = { width: gw * 4, height: gh * 4 };
+      for (const ratio of [0.4, 0.75, 1, 1.5, 1.78, 2.2, 3, 4.5]) {
+        const [pw, ph] = [3000, Math.round(3000 / ratio)];
+        const ls = overlayLayers({ ...split, png, pieces: dp, photoWidth: pw, photoHeight: ph });
+        expect(ls).toHaveLength(dp.length);
+        const fit = Math.min(pw / png.width, ph / png.height);
+        for (const l of ls) {
+          expect(scaleOf(l)).toBeCloseTo(scaleOf(ls[0]), 9);
+          expect(scaleOf(l)).toBeGreaterThanOrEqual(fit - 1e-9);
+          expect(l.left).toBeGreaterThanOrEqual(-0.01); // sub-pixel float allowance
+          expect(l.left + l.width).toBeLessThanOrEqual(pw + 0.01);
+          expect(l.top).toBeGreaterThanOrEqual(-0.01);
+          expect(l.top + l.height).toBeLessThanOrEqual(ph + 0.01);
+        }
+        for (let i = 0; i < ls.length; i++) {
+          for (let j = i + 1; j < ls.length; j++) {
+            const [a, b] = [ls[i], ls[j]];
+            const ox = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
+            const oy = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
+            expect(ox > 0.01 && oy > 0.01).toBe(false);
+          }
+        }
+      }
+    }
   });
 
   it("draws nothing until the pieces are known, never the whole design out of place", () => {

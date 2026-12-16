@@ -7,11 +7,12 @@
  * Why it exists: Davis Wright Tremaine's second design is a branch in the
  * top-right corner plus a branch, logo, title and swoosh along the bottom,
  * with a transparent middle. Frame mode crops it on vertical photos; band mode
- * only knows one edge; a top strip plus a bottom strip each scaled to the
- * photo's width covers up to half of a wide photo (Mason's objection,
- * 2026-12-15). Split cuts the design into its islands and pins each to the
- * corner or edge it hugs, all at ONE scale (geometry.ts), so the two corner
- * branches stay the same size on every photo (Mason, 2026-12-16).
+ * only knows one edge. Split cuts the design into its islands and pins each
+ * to the corner or edge it hugs, all at ONE scale (geometry.ts), so the two
+ * corner branches stay the same size on every photo (Mason, 2026-12-16). That
+ * scale spans the photo's full width, backing off only so top and bottom
+ * pieces keep their gap on a very wide photo: Mason's first objection
+ * (2026-12-15) was two full-width strips covering half a wide photo.
  *
  * Nothing here is stored: a PNG's key never changes after upload, so its
  * pieces are a function of the key's bytes and PIECES_VERSION. Change the
