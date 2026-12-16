@@ -253,8 +253,8 @@ export default function AccountPage() {
                   type="email"
                   value={alertEmail}
                   onChange={setAlertEmail}
-                  placeholder={user.email ?? "you@example.com"}
-                  hint={`When a gallery email doesn't reach someone, we tell you here. Leave blank to use ${user.email ?? "your sign-in email"}.`}
+                  placeholder={profile?.email ?? "you@example.com"}
+                  hint={`When a gallery email doesn't reach someone, we tell you here. Leave blank to use ${profile?.email ?? "your sign-in email"}.`}
                 />
               </div>
             )}

@@ -123,6 +123,26 @@ describe("POST /api/webhooks/resend", () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).to).toEqual(["mason@studio.test"]);
   });
 
+  it("falls back to the sign-in email when Resend refuses the chosen address", async () => {
+    h.db!.tables.user_profiles = [{ user_id: "me", alert_email: "mason@typo.test" }];
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce(new Response('{"message":"invalid to"}', { status: 422 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    await POST(signed(ev("email.bounced", { bounce: { message: "No such user" } })));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).to).toEqual(["mason@typo.test"]);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string).to).toEqual(["owner@studio.test"]);
+  });
+
+  it("does not retry the same address when the sign-in email itself is refused", async () => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(new Response("{}", { status: 500 }));
+    await POST(signed(ev("email.bounced", { bounce: { message: "No such user" } })));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(row().alerted_at).toBeTruthy();
+  });
+
   it("a late 'delivered' never overwrites a bounce", async () => {
     row().status = "bounced";
     await POST(signed(ev("email.delivered")));

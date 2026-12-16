@@ -7,6 +7,8 @@
 
 export interface UserProfile {
   userId: string;
+  /** The account's sign-in email (under act-as, the TARGET account's). */
+  email?: string | null;
   displayName: string | null;
   businessName: string | null;
   bio: string | null;

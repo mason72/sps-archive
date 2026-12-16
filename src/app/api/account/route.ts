@@ -162,6 +162,11 @@ export async function PATCH(request: NextRequest) {
       .select()
       .single();
 
+    // The alert address's CHECK (migration 111) is the backstop for the
+    // shape rule above; if it ever refuses, say what is wrong, not a 500.
+    if (error?.code === "23514" && String(error.message).includes("alert_email")) {
+      return NextResponse.json({ error: "That alert email doesn't look like an email address." }, { status: 400 });
+    }
     if (error) throw error;
 
     return NextResponse.json({ profile: data });

@@ -1126,7 +1126,10 @@ failed row CLAIMS `alerted_at` before emailing the owner once (`bounce-alert.ts`
 
 **Where the alert goes** (2026-12-16, migration 111): `user_profiles.alert_email`, set in Account
 Settings > Profile > "Delivery Alerts"; blank (NULL) means the sign-in email. `alertRecipient()`
-decides, and a failed profile read falls back to the sign-in email (reported, never dropped). Why:
+decides, and a failed profile read falls back to the sign-in email (reported, never dropped). If
+Resend refuses or times out on the chosen address, the alert is re-sent to the sign-in email
+(`emails.bounce-alert.chosen-address` is reported), so a bad address costs a duplicate, never the
+alert. A typo that Resend accepts still goes to the typo; nothing tracks the alert's own delivery. Why:
 the studio account signs in as info@, an inbox nobody watches, so its alerts went unread.
 `normalizeAlertEmail()` is the one shape rule, shared by the screen, `PATCH /api/account` (400 on a
 bad address) and the column's CHECK constraint. Owner-only: RLS lets a user read only their own

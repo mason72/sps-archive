@@ -150,7 +150,11 @@ export function normalizeAlertEmail(raw: unknown): { ok: true; value: string | n
   if (typeof raw !== "string") return { ok: false };
   const value = raw.trim();
   if (value === "") return { ok: true, value: null };
-  if (value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return { ok: false };
+  // Stricter than the column's CHECK (which only needs x@y.z), never looser,
+  // so anything this accepts the database accepts too: no empty domain
+  // labels (a@..com) and none of the characters that end an address in a
+  // header (<>(),;" and spaces).
+  if (value.length > 254 || !/^[^\s@<>(),;"]+@[^\s@<>(),;".]+(\.[^\s@<>(),;".]+)+$/.test(value)) return { ok: false };
   return { ok: true, value };
 }
 

@@ -83,7 +83,8 @@ export async function sendBounceAlert(
       .maybeSingle();
     if (profileError) void reportSystemError("emails.bounce-alert.profile", profileError, { userId: row.user_id });
     const { data: owner } = await db.auth.admin.getUserById(row.user_id);
-    const ownerEmail = alertRecipient(profile?.alert_email, owner?.user?.email);
+    const signInEmail = owner?.user?.email?.trim() || null;
+    const ownerEmail = alertRecipient(profile?.alert_email, signInEmail);
     if (!ownerEmail) return;
 
     const link = send?.event_id ? `${appUrl}/events/${send.event_id}/share#sent` : `${appUrl}/`;
@@ -94,18 +95,32 @@ export async function sendBounceAlert(
       buttonLabel: "Check the address",
     });
 
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from: `Pixeltrunk <${process.env.RESEND_FROM_EMAIL || "gallery@resend.dev"}>`,
-        to: [ownerEmail],
-        subject: `Didn't arrive: ${eventName ?? "your gallery"} to ${row.email}`,
-        html,
-      }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) throw new Error(`Resend answered ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const send1 = async (to: string) => {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from: `Pixeltrunk <${process.env.RESEND_FROM_EMAIL || "gallery@resend.dev"}>`,
+          to: [to],
+          subject: `Didn't arrive: ${eventName ?? "your gallery"} to ${row.email}`,
+          html,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) throw new Error(`Resend answered ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    };
+
+    try {
+      await send1(ownerEmail);
+    } catch (err) {
+      // A chosen alert address that Resend refuses (or that times out) must
+      // not swallow the alert: report it, then try the sign-in email, the
+      // address that always received these before migration 111. A timeout
+      // that did deliver costs one duplicate alert, which beats none.
+      if (!signInEmail || signInEmail === ownerEmail) throw err;
+      void reportSystemError("emails.bounce-alert.chosen-address", err, { userId: row.user_id });
+      await send1(signInEmail);
+    }
   } catch (err) {
     void reportSystemError("emails.bounce-alert", err, { userId: row.user_id });
   }

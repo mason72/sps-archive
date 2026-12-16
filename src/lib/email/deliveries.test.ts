@@ -115,7 +115,10 @@ describe("the account's alert address", () => {
 
   it("keeps a real address, trimmed, and refuses anything else", () => {
     expect(normalizeAlertEmail("  me@studio.com ")).toEqual({ ok: true, value: "me@studio.com" });
-    for (const bad of ["me", "me@", "@studio.com", "me@studio", "me @studio.com", "a@b.c d", 42, {}]) {
+    for (const bad of [
+      "me", "me@", "@studio.com", "me@studio", "me @studio.com", "a@b.c d", "a@..com", "a@studio.", "me@studio.com>",
+      "Mason <me@studio.com>", "a,b@studio.com", 42, {},
+    ]) {
       expect(normalizeAlertEmail(bad)).toEqual({ ok: false });
     }
     expect(normalizeAlertEmail(`${"a".repeat(250)}@b.co`)).toEqual({ ok: false });
