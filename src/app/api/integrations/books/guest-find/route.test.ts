@@ -178,6 +178,7 @@ describe("POST /api/integrations/books/guest-find: finding the guest", () => {
         passwordProtected: true,
         expiresAt: null,
       },
+      sharedEventId: EVT26,
     });
     expect(db.tables.shares).toHaveLength(1);
     // "Mandi", "Mandi Goynes", the cover upload and the other account's photo are not in it.
@@ -263,15 +264,16 @@ describe("POST /api/integrations/books/guest-find: finding the guest", () => {
         },
       ],
       share: null,
+      sharedEventId: null,
     });
     expect(db.tables.shares).toHaveLength(1); // the full share only
   });
 
   it("answers none with no events when nothing is a candidate", async () => {
     const unknown = (await call(byId({ spsEventId: "11111111-1111-4111-8111-999999999999" }))).json;
-    expect(unknown).toEqual({ status: "none", events: [], share: null });
+    expect(unknown).toEqual({ status: "none", events: [], share: null, sharedEventId: null });
     const noName = (await call(byQuery({ query: "Grafana" }))).json;
-    expect(noName).toEqual({ status: "none", events: [], share: null });
+    expect(noName).toEqual({ status: "none", events: [], share: null, sharedEventId: null });
     expect(db.log.some(([, t]) => t === "images")).toBe(false);
   });
 });
@@ -465,5 +467,202 @@ describe("guest-share after the shared minting refactor", () => {
     expect(found.share.url).toBe(shared.share.url);
     expect(db.tables.shares).toHaveLength(1);
     expect(db.tables.shares[0].image_ids).toHaveLength(3); // brought up to the name's full set
+  });
+});
+
+describe("POST /api/integrations/books/guest-find: squashed names (2026-12-17)", () => {
+  it("finds a guest whose booth wrote the name with no space, in either case", async () => {
+    const squashed = addPhoto(EVT26, "MandiGoyn_26-08-05_Appfolio_500.jpg");
+    const lower = addPhoto(EVT26, "mandigoyn_26-08-05_Appfolio_501.jpg");
+    addPhoto(EVT26, "MandiGoynes_26-08-05_Appfolio_502.jpg");
+    const { json } = await call(byId());
+    expect(json.status).toBe("ok");
+    expect(json.events[0].photoCount).toBe(5);
+    expect(db.tables.shares[0].image_ids).toEqual(expect.arrayContaining([...mandi26, squashed, lower]));
+    expect(db.tables.shares[0].image_ids).toHaveLength(5);
+  });
+});
+
+describe("POST /api/integrations/books/guest-find: anywhere (2026-12-17)", () => {
+  const AP26 = "00000000-0000-4000-8000-0000000000a1";
+  const anywhere = (over: Record<string, unknown> = {}) => ({
+    name: "Gwen Fretenborough",
+    anywhere: true,
+    query: "AP Conference in Las Vegas",
+    date: "2026-07-23",
+    guestKey: GUEST,
+    ...over,
+  });
+  const addEvent = (id: string, name: string, eventDate: string | null, user = OWNER) =>
+    db.tables.events.push({
+      id, slug: `slug-${id.slice(-4)}`, user_id: user, name, event_date: eventDate,
+      settings: {}, created_at: "2026-01-01T00:00:00Z",
+    });
+  let gwen: string[];
+  beforeEach(() => {
+    addEvent(AP26, "AP Annual Conference 2026", "2026-07-22");
+    gwen = [1, 2, 3].map((n) => addPhoto(AP26, `GwenFretenborough_26-07-22_AP_${n}.jpg`));
+    addPhoto(AP26, "Gwen Fret_26-07-22_AP_9.jpg");
+  });
+
+  it("finds Gwen: the event did not carry 'Las Vegas', her name had no space, and she is still found", async () => {
+    // The scoped search misses her: no event is called all of those words.
+    expect((await call(byQuery({ name: "Gwen Fretenborough", query: "AP Conference in Las Vegas" }))).json.status)
+      .toBe("none");
+    const { json } = await call(anywhere());
+    expect(json.status).toBe("ok");
+    expect(json.events).toEqual([expect.objectContaining({ id: AP26, photoCount: 3, agrees: true })]);
+    expect(db.tables.shares[0].event_id).toBe(AP26);
+    expect([...db.tables.shares[0].image_ids].sort()).toEqual([...gwen].sort());
+    expect(json.share.url).toContain("/gallery/");
+  });
+
+  it("a distinctive word alone is a clue; a date alone is a clue", async () => {
+    expect((await call(anywhere({ date: undefined, query: "AP" }))).json.status).toBe("ok");
+    expect((await call(anywhere({ query: undefined, guestKey: GUEST.replace("9f", "aa") }))).json.status).toBe("ok");
+  });
+
+  it("answers unconfirmed, minting nothing, when the only event holding the name disagrees with every clue", async () => {
+    const { json } = await call(anywhere({ query: "Google Cloud Next", date: "2026-04-01" }));
+    expect(json.status).toBe("unconfirmed");
+    expect(json.share).toBeNull();
+    expect(json.events).toEqual([expect.objectContaining({ id: AP26, photoCount: 3, agrees: false })]);
+    expect(db.writes("shares")).toEqual([]);
+  });
+
+  it("a word that names many events is no clue: 'conference' alone confirms nothing", async () => {
+    for (let i = 0; i < 4; i++) addEvent(`00000000-0000-4000-8000-0000000002${i}0`, `Client ${i} Conference`, "2025-01-01");
+    const { json } = await call(anywhere({ query: "the conference", date: undefined }));
+    expect(json.status).toBe("unconfirmed");
+    expect(db.writes("shares")).toEqual([]);
+  });
+
+  it("picks the event agreeing with the most clues when the name is at two; ambiguous on a tie", async () => {
+    const AP25 = "00000000-0000-4000-8000-0000000000a2";
+    addEvent(AP25, "College Board // AP Annual Conference", "2025-07-16");
+    addPhoto(AP25, "Gwen Fretenborough_25-07-16_AP_1.jpg");
+    const dated = await call(anywhere());
+    expect(dated.json.status).toBe("ok");
+    expect(dated.json.events.map((e: { id: string; agrees: boolean }) => [e.id, e.agrees])).toEqual([
+      [AP26, true],
+      [AP25, true], // "AP" agrees too, but the date's week is AP26's alone
+    ]);
+    expect(db.tables.shares[0].event_id).toBe(AP26);
+    expect(dated.json.sharedEventId).toBe(AP26);
+    // "AP" with no date agrees with both: a person decides.
+    const both = await call(anywhere({ date: undefined, query: "AP", guestKey: GUEST.replace("9f", "bb") }));
+    expect(both.json.status).toBe("ambiguous");
+    expect(both.json.share).toBeNull();
+  });
+
+  it("never counts another account's event, the website gallery, or a cover upload", async () => {
+    const THEIRS = "00000000-0000-4000-8000-0000000000a3";
+    addEvent(THEIRS, "AP Annual Conference 2026", "2026-07-22", STRANGER);
+    addPhoto(THEIRS, "Gwen Fretenborough_26-07-22_AP_1.jpg");
+    addPhoto("web", "Gwen Fretenborough_site.jpg");
+    addPhoto(AP26, "Gwen Fretenborough_logo.png", { is_cover_upload: true });
+    const { json } = await call(anywhere());
+    expect(json.status).toBe("ok");
+    expect(json.events.map((e: { id: string }) => e.id)).toEqual([AP26]);
+    expect(db.tables.shares[0].image_ids).toHaveLength(3);
+  });
+
+  it("refuses an anywhere search with no clue, a short or one-word name, or an event id", async () => {
+    const code = async (payload: unknown) => {
+      const res = await POST(req(payload));
+      return [res.status, (await res.json()).code];
+    };
+    expect(await code(anywhere({ query: undefined, date: undefined }))).toEqual([400, "too_broad"]);
+    expect(await code(anywhere({ query: "my photos", date: undefined }))).toEqual([400, "too_broad"]);
+    expect(await code(anywhere({ name: "Gwen" }))).toEqual([400, "too_broad"]);
+    expect(await code(anywhere({ name: "Li Wu" }))).toEqual([400, "too_broad"]);
+    expect(await code(anywhere({ name: "김민수 Kim" }))).toEqual([400, "too_broad"]);
+    expect(await code(anywhere({ spsEventId: SPS26 }))).toEqual([400, "bad_request"]);
+    expect(await code(anywhere({ anywhere: "yes" }))).toEqual([400, "bad_request"]);
+    expect(await code(anywhere({ date: "July 23" }))).toEqual([400, "bad_request"]);
+    expect(db.log.some(([, t]) => t === "images")).toBe(false);
+  });
+
+  it("is too_broad when the name is on photos at more than 12 events that agree", async () => {
+    for (let i = 0; i < 13; i++) {
+      const id = `00000000-0000-4000-8000-0000000003${String(i).padStart(2, "0")}`;
+      addEvent(id, `AP Workshop ${i}`, "2026-07-20");
+      addPhoto(id, `Gwen Fretenborough_26-07-20_AP_${i}.jpg`);
+    }
+    const res = await POST(req(anywhere()));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("too_broad");
+    expect(db.writes("shares")).toEqual([]);
+  });
+
+  it("never lets a weaker match stand in: a same-week stranger with the name is not her (review)", async () => {
+    // Her event fits the date AND "AP", but her files carry another spelling.
+    const EXPO = "00000000-0000-4000-8000-0000000000a4";
+    addEvent(EXPO, "Globex Expo", "2026-07-21"); // fits the date only
+    addPhoto(EXPO, "Sarah Kim_26-07-21_Globex_1.jpg");
+    const { json } = await call(anywhere({ name: "Sarah Kim" }));
+    expect(json.status).toBe("unconfirmed");
+    expect(json.events).toEqual([expect.objectContaining({ id: EXPO, agrees: true })]);
+    expect(db.writes("shares")).toEqual([]);
+  });
+
+  it("a clue that names more than 12 events is no clue: unconfirmed, nothing minted (review)", async () => {
+    for (let i = 0; i < 12; i++) addEvent(`00000000-0000-4000-8000-0000000004${String(i).padStart(2, "0")}`, `Client ${i} Party`, "2026-07-24");
+    // A date alone: 13 events in that week, and her name at one of them.
+    const { json } = await call(anywhere({ query: undefined }));
+    expect(json.status).toBe("unconfirmed");
+    expect(db.writes("shares")).toEqual([]);
+    // One event fewer in the week is narrow enough.
+    db.tables.events = db.tables.events.filter((e) => e.id !== "00000000-0000-4000-8000-000000000411");
+    expect((await call(anywhere({ query: undefined }))).json.status).toBe("ok");
+  });
+
+  it("stops reading at the cap and answers too_broad (review)", async () => {
+    for (let i = 0; i < 5001; i++) addPhoto(EVT_OTHER, `Gwen Fretenborough_x_${i}.jpg`);
+    const res = await POST(req(anywhere()));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("too_broad");
+    // Six pages of 1,000 at most, never the whole match.
+    expect(db.log.filter(([op, t]) => op === "select" && t === "images").length).toBeLessThanOrEqual(6);
+  });
+
+  it("query mode never takes the date's week: no event called all those words is none (review)", async () => {
+    const { json } = await call(byQuery({ name: "Gwen Fretenborough", query: "AP Conference in Las Vegas", date: "2026-07-23" }));
+    expect(json.status).toBe("none");
+    expect(json.events).toEqual([]);
+  });
+
+  it("logs the shape only: by=anywhere, never the name or the clue", async () => {
+    await call(anywhere());
+    const lines = info.mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
+    for (const secret of ["Gwen", "Fretenborough", "Vegas", GUEST]) expect(lines).not.toContain(secret);
+  });
+});
+
+describe("POST /api/integrations/books/guest-find: eventId (a person approves a guess)", () => {
+  it("reads only that one studio event", async () => {
+    addPhoto(EVT25, "Mandi Goyn_25-08-06_Appfolio_2.jpg");
+    const { json } = await call({ name: "Mandi Goyn", eventId: EVT25, guestKey: GUEST });
+    expect(json.status).toBe("ok");
+    expect(json.events.map((e: { id: string }) => e.id)).toEqual([EVT25]);
+    expect(db.tables.shares[0].event_id).toBe(EVT25);
+  });
+
+  it("never reads another account's event, and an unknown id is none", async () => {
+    for (const id of [EVT_OTHER, "00000000-0000-4000-8000-000000000999"]) {
+      const { json } = await call({ name: "Mandi Goyn", eventId: id, guestKey: GUEST });
+      expect(json.status, id).toBe("none");
+      expect(json.events, id).toEqual([]);
+    }
+    expect(db.writes("shares")).toEqual([]);
+  });
+
+  it("refuses an eventId beside another scope, a date, or a non-uuid", async () => {
+    const code = async (payload: unknown) => (await POST(req(payload))).status;
+    expect(await code({ name: "Mandi Goyn", eventId: EVT25, query: "Appfolio", guestKey: GUEST })).toBe(400);
+    expect(await code({ name: "Mandi Goyn", eventId: EVT25, anywhere: true, guestKey: GUEST })).toBe(400);
+    expect(await code({ name: "Mandi Goyn", eventId: EVT25, spsEventId: SPS25, guestKey: GUEST })).toBe(400);
+    expect(await code({ name: "Mandi Goyn", eventId: EVT25, date: "2025-08-06", guestKey: GUEST })).toBe(400);
+    expect(await code({ name: "Mandi Goyn", eventId: "web", guestKey: GUEST })).toBe(400);
   });
 });

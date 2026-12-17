@@ -167,6 +167,7 @@ describe("POST /api/integrations/books/event-search: answers", () => {
         },
       ],
       total: 2,
+      loose: false,
     });
     const wire = JSON.stringify(json);
     for (const secret of ["hunter2-gallery", "pbkdf2", "aabbcc", KEY]) expect(wire).not.toContain(secret);
@@ -192,7 +193,7 @@ describe("POST /api/integrations/books/event-search: answers", () => {
   it("answers an empty list, not an error, when nothing matches", async () => {
     const res = await POST(req({ query: "salesforce dreamforce" }));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ matches: [], total: 0 });
+    expect(await res.json()).toEqual({ matches: [], total: 0, loose: false });
   });
 
   it("never returns another account's event or the website gallery", async () => {
@@ -207,7 +208,7 @@ describe("POST /api/integrations/books/event-search: answers", () => {
   it("logs counts only: no query, no name, no link", async () => {
     await POST(req({ query: "Hilton leadership conference", date: "2025-03-10" }));
     const lines = [...info.mock.calls, ...errorLog.mock.calls].flat().join("\n");
-    expect(lines).toBe("[books.event-search] total=1 returned=1 galleries=1");
+    expect(lines).toBe("[books.event-search] total=1 returned=1 galleries=1 loose=false");
     for (const secret of ["ilton", "eadership", "hilton25main", "gallery/", "http", "2025-03-10", KEY]) {
       expect(lines).not.toContain(secret);
     }
