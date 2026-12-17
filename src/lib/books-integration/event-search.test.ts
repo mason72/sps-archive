@@ -3,6 +3,7 @@ import { FakeBooksDb } from "./fake-db";
 import type { BooksDb } from "./guest-share";
 import {
   EVENT_SEARCH_FILLER,
+  distinctiveTokens,
   eventNameMatches,
   eventTokenMatches,
   parseEventSearchBody,
@@ -231,8 +232,8 @@ const addShare = (eventId: string, slug: string, over: Record<string, unknown> =
     created_at: "2026-06-01T00:00:00Z",
     ...over,
   });
-const search = (query: string, date?: string) => {
-  const parsed = parseEventSearchBody(date === undefined ? { query } : { query, date });
+const search = (query: string, date?: string, loose?: boolean) => {
+  const parsed = parseEventSearchBody({ query, ...(date === undefined ? {} : { date }), ...(loose ? { loose } : {}) });
   if (!parsed.ok) throw new Error(`test query refused: ${parsed.code}`);
   return searchStudioEvents(db as unknown as BooksDb, parsed.value, {
     baseUrl: BASE,
@@ -268,10 +269,11 @@ describe("searchStudioEvents: which events", () => {
         { id: evt(2), name: HILTON_24, eventDate: "2024-03-12", gallery: null },
       ],
       total: 2,
+      loose: false,
     });
-    expect(out.audit).toEqual({ total: 2, returned: 2, withGallery: 0 });
+    expect(out.audit).toEqual({ total: 2, returned: 2, withGallery: 0, loose: false });
     expect(names(await search("Hilton leadership conference 2025"))).toEqual([HILTON_25]);
-    expect((await search("salesforce")).body).toEqual({ matches: [], total: 0 });
+    expect((await search("salesforce")).body).toEqual({ matches: [], total: 0, loose: false });
   });
 
   it("never returns another account's event, whatever its name", async () => {
@@ -283,7 +285,7 @@ describe("searchStudioEvents: which events", () => {
     expect(out.body.matches.map((m) => m.id)).toEqual([evt(1)]);
     expect(JSON.stringify(out.body)).not.toContain("strangers-gallery");
     // Only the stranger's event matches: the answer is empty, not theirs.
-    expect((await search("hilton 2026")).body).toEqual({ matches: [], total: 0 });
+    expect((await search("hilton 2026")).body).toEqual({ matches: [], total: 0, loose: false });
   });
 
   it("never returns the website gallery itself", async () => {
@@ -293,7 +295,7 @@ describe("searchStudioEvents: which events", () => {
     const out = await search("headshots");
     expect(out.body.total).toBe(1);
     expect(names(out)).toEqual([ERIC]);
-    expect((await search("two dudes website")).body).toEqual({ matches: [], total: 0 });
+    expect((await search("two dudes website")).body).toEqual({ matches: [], total: 0, loose: false });
   });
 
   it("is a 503 error when there is no studio account", async () => {
@@ -364,7 +366,7 @@ describe("searchStudioEvents: order, the cut to five, and the date", () => {
     const out = await search("acme headshots");
     expect(out.body.total).toBe(9);
     expect(names(out)).toEqual([8, 7, 6, 5, 4].map((n) => `Acme Headshots Day ${n}`));
-    expect(out.audit).toEqual({ total: 9, returned: 5, withGallery: 0 });
+    expect(out.audit).toEqual({ total: 9, returned: 5, withGallery: 0, loose: false });
   });
 
   it("looks for a gallery only for the events it returns", async () => {
@@ -492,5 +494,70 @@ describe("searchStudioEvents: the gallery link", () => {
     const out = await search("hilton 2025");
     expect(out.body.matches[0].gallery).toMatchObject({ selfieSearch: false });
     expect(selfie).toHaveBeenCalledWith(db, id, expect.objectContaining({ selfieSearch: false }));
+  });
+});
+
+describe("searchStudioEvents: the date's week when no event carries every word (2026-12-17)", () => {
+  it("finds 'AP Conference in Las Vegas, July 23' as AP Annual Conference 2026, flagged loose", async () => {
+    addEvent(1, "AP Annual Conference 2026", "2026-07-22");
+    addEvent(2, "Globex Conference", "2026-07-20"); // same week, only the common word
+    addEvent(3, "College Board // AP Annual Conference", "2025-07-16"); // more words, wrong year
+    for (let n = 10; n < 14; n++) addEvent(n, `Client ${n} Conference`, "2024-01-01"); // "conference" is common
+    const out = await search("AP Conference in Las Vegas", "2026-07-23", true);
+    expect(names(out)).toEqual(["AP Annual Conference 2026"]);
+    expect(out.body.loose).toBe(true);
+    expect(out.audit.loose).toBe(true);
+  });
+
+  it("is opt-in: a caller that does not ask never gets a partial match", async () => {
+    addEvent(1, "AP Annual Conference 2026", "2026-07-22");
+    expect((await search("AP Conference in Las Vegas", "2026-07-23")).body).toEqual({ matches: [], total: 0, loose: false });
+  });
+
+  it("a common word alone never picks an event in that week", async () => {
+    addEvent(1, "Globex Conference", "2026-07-20");
+    for (let n = 10; n < 14; n++) addEvent(n, `Client ${n} Conference`, "2024-01-01");
+    expect((await search("Salesforce Conference", "2026-07-23", true)).body).toEqual({ matches: [], total: 0, loose: false });
+  });
+
+  it("needs a date: with none, a partial match is still no match", async () => {
+    addEvent(1, "AP Annual Conference 2026", "2026-07-22");
+    expect((await search("AP Conference in Las Vegas", undefined, true)).body).toEqual({ matches: [], total: 0, loose: false });
+  });
+
+  it("keeps every event tied for the most words, so the caller sees the doubt", async () => {
+    addEvent(1, "AP Annual Conference 2026", "2026-07-22");
+    addEvent(2, "AP Regional Conference", "2026-07-25");
+    const out = await search("AP Conference in Las Vegas", "2026-07-23", true);
+    expect(out.body.total).toBe(2);
+    expect(out.body.loose).toBe(true);
+  });
+
+  it("never loosens a query that matched exactly", async () => {
+    addEvent(1, "Acme Summit", "2025-03-10");
+    addEvent(2, "Acme Gala", "2025-03-11");
+    const out = await search("acme summit", "2025-03-11", true);
+    expect(names(out)).toEqual(["Acme Summit"]);
+    expect(out.body.loose).toBe(false);
+  });
+
+  it("refuses a loose flag that is not a boolean", () => {
+    expect(parseEventSearchBody({ query: "acme", loose: "yes" })).toMatchObject({ ok: false, code: "invalid_body" });
+  });
+});
+
+describe("distinctiveTokens", () => {
+  it("keeps the words that name at most 2% of events (3 at least)", () => {
+    const events = [
+      ...Array.from({ length: 200 }, (_, i) => `Client ${i} Conference`),
+      "AP Annual Conference 2026",
+      "Google Cloud Next",
+      "Google I/O",
+    ];
+    // 2% of 203 is 4: "conference" names 201, "ap" 1, "google" 2.
+    expect(distinctiveTokens(["ap", "conference", "google"], events)).toEqual(["ap", "google"]);
+    // A small archive: never fewer than 3.
+    expect(distinctiveTokens(["acme"], ["Acme A", "Acme B", "Acme C"])).toEqual(["acme"]);
+    expect(distinctiveTokens(["acme"], ["Acme A", "Acme B", "Acme C", "Acme D"])).toEqual([]);
   });
 });

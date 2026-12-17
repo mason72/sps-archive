@@ -15,17 +15,19 @@ import { reportSystemError } from "@/lib/monitoring/report";
  * is the only gate (503 when this server has no key, 401 on a missing or wrong
  * one).
  *
- * Body: { query: string (trimmed, 2..200 chars), date?: "YYYY-MM-DD" }
+ * Body: { query: string (trimmed, 2..200 chars), date?: "YYYY-MM-DD", loose?: boolean }
+ * `loose: true` takes the date's week as a partial match when nothing matches exactly.
  * A bad body is a 400 `{ error, code: "invalid_body" }`. A query with no
  * significant word left once filler words are dropped ("photos", "the event")
  * is a 400 `{ error, code: "too_broad" }`.
  *
  * 200: { matches: [{ id, name, eventDate,
  *                    gallery: { url, passwordProtected, selfieSearch } | null }],
- *        total }
+ *        total, loose }
  * `matches` is newest event first (no date last), at most 5; `total` is how
  * many events matched before that cut. `gallery` is the event's newest open
- * full share, or null; nothing is created.
+ * full share, or null; nothing is created. `loose` is true when no event
+ * carried every word and the answer is the date window's best partial match.
  *
  * The rules live in `src/lib/books-integration/event-search.ts`. Never returns
  * or logs a password, and never logs the query or a link.
@@ -59,7 +61,7 @@ export async function POST(request: Request) {
 
     // Counts only: no query text, no event name, no link.
     console.info(
-      `[books.event-search] total=${audit.total} returned=${audit.returned} galleries=${audit.withGallery}`
+      `[books.event-search] total=${audit.total} returned=${audit.returned} galleries=${audit.withGallery} loose=${audit.loose}`
     );
     return json(body);
   } catch (err) {

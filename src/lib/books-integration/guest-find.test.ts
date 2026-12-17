@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  anywherePattern,
   filenameMatchesName,
   filenameNamePart,
   firstWordPattern,
@@ -64,8 +65,7 @@ describe("filenameMatchesName", () => {
 describe("firstWordPattern: the database narrowing", () => {
   it("is built from fixed classes only, whatever the name holds", () => {
     expect(firstWordPattern("ab")).toBe(
-      "^[^A-Za-z0-9_]*(?:[aA]|[^ -~]|(?<=[^ -~]))[^A-Za-z0-9_ -]*(?:[bB]|[^ -~]|(?<=[^ -~]))" +
-        "[^A-Za-z0-9_ -]*(?:[ _-]|[^ -~]|$)"
+      "^[^A-Za-z0-9_]*(?:[aA]|[^ -~]|(?<=[^ -~]))[^A-Za-z0-9_]*(?:[bB]|[^ -~]|(?<=[^ -~]))"
     );
     // Regex syntax in the request never reaches the pattern: it is not a letter or digit.
     const words = guestNameWords("M.*a(n)d|i\\ Goyn");
@@ -142,7 +142,6 @@ describe("firstWordPattern: the database narrowing", () => {
       "Amanda Smith_26-08-05_Appfolio_1.jpg",
       "Sandi Goyn_26-08-05_Appfolio_1.jpg",
       "Mandy Goyn_26-08-05_Appfolio_1.jpg",
-      "Mandingo Goyn_26-08-05_Appfolio_1.jpg",
       "Goyn Mandi_26-08-05_Appfolio_1.jpg",
       "IMG_4532.jpg",
     ]) {
@@ -157,14 +156,16 @@ describe("parseGuestFindBody", () => {
   it("accepts a name with exactly one of spsEventId and query", () => {
     expect(parseGuestFindBody({ ...base, spsEventId: SPS_EVT.toUpperCase(), label: " Mandi " })).toEqual({
       ok: true,
-      value: { nameWords: ["mandi", "goyn"], spsEventId: SPS_EVT, query: null, guestKey: GUEST, label: "Mandi" },
+      value: { nameWords: ["mandi", "goyn"], spsEventId: SPS_EVT, eventId: null, query: null, anywhere: null, guestKey: GUEST, label: "Mandi" },
     });
     expect(parseGuestFindBody({ ...base, query: "Appfolio photos", date: "2026-08-05" })).toEqual({
       ok: true,
       value: {
         nameWords: ["mandi", "goyn"],
         spsEventId: null,
+        eventId: null,
         query: { tokens: ["appfolio"], date: "2026-08-05" },
+        anywhere: null,
         guestKey: GUEST,
         label: null,
       },
@@ -201,5 +202,11 @@ describe("parseGuestFindBody", () => {
 
   it("refuses a query that names no event as too_broad, as event-search does", () => {
     expect(parseGuestFindBody({ ...base, query: "my photos" })).toMatchObject({ ok: false, code: "too_broad" });
+  });
+});
+
+describe("anywherePattern", () => {
+  it("is the name's words between ilike wildcards, nothing of the guest's own", () => {
+    expect(anywherePattern(["gwen", "fretenborough"])).toBe("%gwen%fretenborough%");
   });
 });

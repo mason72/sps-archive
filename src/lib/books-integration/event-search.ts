@@ -16,6 +16,14 @@
  *  - EVERY SIGNIFICANT WORD MUST MATCH. See `eventNameMatches`. A query with no
  *    significant word left ("photos", "the event") is refused as `too_broad`,
  *    never answered with every event.
+ *  - UNLESS THE CALLER ASKS FOR THE DATE'S WEEK (2026-12-17, `loose: true`).
+ *    When no event carries every word and the guest gave a date, the events
+ *    within 7 days of it that carry the most DISTINCTIVE words
+ *    (`distinctiveTokens`, at least one) are the answer, flagged `loose`.
+ *    "AP Conference in Las Vegas, July 23" is "AP Annual Conference 2026"
+ *    (July 22) on "AP"; "conference" alone never picks an event. Opt-in only:
+ *    a caller that does not ask never gets a partial match (an older Books
+ *    sends every match's gallery), and guest-find's `query` never uses it.
  *  - NOTHING IS CREATED. `gallery` is the event's newest open `full` share
  *    (`findOpenGallery`), or null. An event whose own sharing expiry has passed
  *    has no gallery to hand out, whatever shares it still holds.
@@ -121,11 +129,45 @@ export interface EventSearchInput {
   tokens: string[];
   /** "YYYY-MM-DD", or null when Books sent none. */
   date: string | null;
+  /** The caller takes the date's week as a partial match when nothing matches exactly. */
+  loose?: true;
 }
 
 export type ParsedEventSearch =
   | { ok: true; value: EventSearchInput }
   | { ok: false; error: string; code: "invalid_body" | "too_broad" };
+
+/** Within the date window of `wanted` (a day number)? An event with no date never is. */
+export function withinWindow(eventDate: string | null | undefined, wanted: number): boolean {
+  const day = dayNumber(eventDate);
+  return day !== null && Math.abs(day - wanted) <= EVENT_SEARCH_DATE_WINDOW_DAYS;
+}
+
+/** How many of the query's words this event name carries. */
+export function matchedTokenCount(queryTokens: readonly string[], eventName: string): number {
+  const nameTokens = tokenizeEventText(eventName);
+  return queryTokens.filter((q) => nameTokens.some((n) => eventTokenMatches(q, n))).length;
+}
+
+/** A word naming at most this share of the studio's events says WHICH event. */
+export const DISTINCTIVE_SHARE = 0.02;
+/** ...and never fewer than this many, for a small archive. */
+export const DISTINCTIVE_MIN = 3;
+
+/**
+ * The query words that point at few events: each matches the names of at most
+ * 2% of `eventNames` (3 at least). Measured 2026-12-17 over 1,490 studio
+ * events: "ap" names 2, "google" 14 and "vegas" 28, while "conference" names
+ * 37, "summit" 55, "2026" 79 and "headshot" 364. A clue made only of the
+ * second kind agrees with almost any event, so it is no clue.
+ */
+export function distinctiveTokens(queryTokens: readonly string[], eventNames: readonly string[]): string[] {
+  const limit = Math.max(DISTINCTIVE_MIN, Math.floor(eventNames.length * DISTINCTIVE_SHARE));
+  const named = eventNames.map(tokenizeEventText);
+  return queryTokens.filter(
+    (q) => named.filter((ws) => ws.some((n) => eventTokenMatches(q, n))).length <= limit
+  );
+}
 
 /** Pure: the request body, or the reason it is refused (the route answers 400). */
 export function parseEventSearchBody(raw: unknown): ParsedEventSearch {
@@ -156,7 +198,10 @@ export function parseEventSearchBody(raw: unknown): ParsedEventSearch {
       code: "too_broad",
     };
   }
-  return { ok: true, value: { tokens, date } };
+  if (b.loose !== undefined && typeof b.loose !== "boolean") {
+    return { ok: false, error: "loose must be true or false.", code: "invalid_body" };
+  }
+  return { ok: true, value: { tokens, date, ...(b.loose === true ? { loose: true as const } : {}) } };
 }
 
 // ── the work ───────────────────────────────────────────────────────────────
@@ -173,12 +218,14 @@ export interface EventSearchResponse {
   matches: EventSearchMatch[];
   /** How many events matched before the cut to five. */
   total: number;
+  /** No event carried every word: these are the date window's best partial matches. */
+  loose: boolean;
 }
 
 export interface EventSearchOutcome {
   body: EventSearchResponse;
   /** Counts only, for the route's log line. */
-  audit: { total: number; returned: number; withGallery: number };
+  audit: { total: number; returned: number; withGallery: number; loose: boolean };
 }
 
 export type EventSearchOptions = Pick<GuestShareOptions, "baseUrl" | "selfieSearch" | "now">;
@@ -201,6 +248,15 @@ export function newestFirst(a: EventRow, b: EventRow): number {
   return (a.name ?? "").localeCompare(b.name ?? "") || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+/** Every event of the studio account, in pages ordered on `id`, the website gallery left out. */
+export async function readStudioEvents(db: BooksDb, ownerId: string): Promise<EventRow[]> {
+  // Names only: `settings` is read later, for the few events that are returned.
+  const events = (await readAllRows(() =>
+    db.from("events").select("id, name, slug, event_date").eq("user_id", ownerId)
+  )) as EventRow[];
+  return events.filter((e) => e.slug !== WEBSITE_EVENT_SLUG);
+}
+
 /**
  * The studio events a query names, unsorted and uncut: steps 1 to 3 of the
  * search. Guest-find reads its candidate events through this too, so "the
@@ -210,28 +266,30 @@ export async function matchStudioEvents(
   db: BooksDb,
   ownerId: string,
   input: EventSearchInput
-): Promise<EventRow[]> {
-  // ── 1. every event of the studio account, in pages ordered on `id` ──
-  // Names only: `settings` is read later, for the few events that are returned.
-  const events = (await readAllRows(() =>
-    db.from("events").select("id, name, slug, event_date").eq("user_id", ownerId)
-  )) as EventRow[];
+): Promise<{ rows: EventRow[]; loose: boolean }> {
+  // ── 1. every event of the studio account ──
+  const events = await readStudioEvents(db, ownerId);
 
   // ── 2. the events whose name answers the query ──
-  let matched = events.filter(
-    (e) => e.slug !== WEBSITE_EVENT_SLUG && eventNameMatches(input.tokens, e.name ?? "")
-  );
+  let matched = events.filter((e) => eventNameMatches(input.tokens, e.name ?? ""));
 
   // ── 3. a date narrows the answer only when it leaves something ──
   const wanted = dayNumber(input.date);
   if (wanted !== null) {
-    const near = matched.filter((e) => {
-      const day = dayNumber(e.event_date);
-      return day !== null && Math.abs(day - wanted) <= EVENT_SEARCH_DATE_WINDOW_DAYS;
-    });
+    const near = matched.filter((e) => withinWindow(e.event_date, wanted));
     if (near.length > 0) matched = near;
   }
-  return matched;
+  if (matched.length > 0 || wanted === null || !input.loose) return { rows: matched, loose: false };
+
+  // ── 4. asked for, and no event carries every word: the date's week, best distinctive match ──
+  const distinct = distinctiveTokens(input.tokens, events.map((e) => e.name ?? ""));
+  const scored = events
+    .filter((e) => withinWindow(e.event_date, wanted))
+    .map((e) => ({ e, n: matchedTokenCount(distinct, e.name ?? "") }))
+    .filter((x) => x.n > 0);
+  const best = Math.max(0, ...scored.map((x) => x.n));
+  const rows = scored.filter((x) => x.n === best).map((x) => x.e);
+  return { rows, loose: rows.length > 0 };
 }
 
 export async function searchStudioEvents(
@@ -242,7 +300,7 @@ export async function searchStudioEvents(
   const now = opts.now ?? new Date();
   const ownerId = await loadStudioOwnerId(db);
 
-  const matched = await matchStudioEvents(db, ownerId, input);
+  const { rows: matched, loose } = await matchStudioEvents(db, ownerId, input);
   const total = matched.length;
   const top = [...matched].sort(newestFirst).slice(0, EVENT_SEARCH_MAX_MATCHES);
 
@@ -275,7 +333,7 @@ export async function searchStudioEvents(
   );
 
   return {
-    body: { matches, total },
-    audit: { total, returned: matches.length, withGallery: matches.filter((m) => m.gallery).length },
+    body: { matches, total, loose },
+    audit: { total, returned: matches.length, withGallery: matches.filter((m) => m.gallery).length, loose },
   };
 }

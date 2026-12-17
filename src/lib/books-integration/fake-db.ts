@@ -3,7 +3,7 @@
  * integration's tests only. It supports exactly the calls guest-share.ts,
  * event-search.ts and guest-find.ts make (select / insert / update with eq,
  * in, order, limit, range, single, maybeSingle, `eq("settings->>key", …)`, and
- * `filter(col, "match", regex)`, Postgres's case-sensitive `~`), plus the unique
+ * `filter(col, "match", regex)`, Postgres's case-sensitive `~`, and `ilike`), plus the unique
  * index on `shares.slug` (23505) and an update that matches no row. Like
  * PostgREST, a select answers at most `maxRows` rows (1,000) with no error,
  * whatever limit or range it was given. Not imported by any route.
@@ -73,6 +73,15 @@ class Builder implements PromiseLike<Result> {
   }
   in(col: string, vals: unknown[]) {
     this.preds.push((r) => vals.includes(r[col]));
+    return this;
+  }
+  /** Postgres `ilike`: `%` any run, `_` one character, case folded; a NULL never matches. */
+  ilike(col: string, pattern: string) {
+    const body = [...pattern]
+      .map((c) => (c === "%" ? ".*" : c === "_" ? "." : c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+      .join("");
+    const re = new RegExp(`^${body}$`, "isu");
+    this.preds.push((r) => typeof r[col] === "string" && re.test(r[col]));
     return this;
   }
   /** Only "match" (`~`): a NULL never matches, like Postgres. */

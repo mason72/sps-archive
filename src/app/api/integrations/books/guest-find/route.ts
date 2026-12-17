@@ -19,16 +19,22 @@ import { logActivity } from "@/lib/analytics/log";
  * (503 unset, 401 missing or wrong), then `BOOKS_GUEST_SLUG_SECRET` (503
  * `not_configured`).
  *
- * Body: { name: string (2..120), spsEventId?: uuid, query?: string (2..200),
- *         date?: "YYYY-MM-DD", guestKey: opaque hash (16..128), label?: string (<= 80) }
- * Exactly one of spsEventId / query; date only narrows a query. A bad body is
- * a 400 `{ error, code: "bad_request" }`; a query with no significant word, or
- * more than 12 candidate events, is a 400 `{ error, code: "too_broad" }`.
+ * Body: { name: string (2..120), spsEventId?: uuid, eventId?: uuid, query?: string (2..200),
+ *         anywhere?: true, date?: "YYYY-MM-DD", guestKey: opaque hash (16..128),
+ *         label?: string (<= 80) }
+ * Exactly one of spsEventId / eventId / query / anywhere; date only narrows a query.
+ * `eventId` is one studio event, for a person approving an `anywhere` guess.
+ * `anywhere` searches every studio event for the name and holds each one
+ * against the clues (query and/or date, at least one), sharing only from an
+ * event that agrees. A bad body is a 400 `{ error, code: "bad_request" }`; a
+ * query with no significant word, more than 12 candidate events, or an
+ * `anywhere` with no clue or too short a name, is a 400 `{ error, code: "too_broad" }`.
  *
- * 200: { status: "ok" | "none" | "ambiguous" | "too_many_photos" | "sharing_expired",
- *        events: [{ id, name, eventDate, spsEventId, photoCount,
+ * 200: { status: "ok" | "none" | "ambiguous" | "too_many_photos" | "sharing_expired" | "unconfirmed",
+ *        events: [{ id, name, eventDate, spsEventId, photoCount, agrees? (anywhere only),
  *                   gallery: { url, passwordProtected, selfieSearch } | null }],
- *        share: { url, imageCount, passwordProtected, expiresAt } | null }
+ *        share: { url, imageCount, passwordProtected, expiresAt } | null,
+ *        sharedEventId: the event the share is from, or null }
  * 409: { status: "link_disabled" }, as guest-share.
  *
  * The rules live in `src/lib/books-integration/guest-find.ts`. Never returns
@@ -64,7 +70,7 @@ export async function POST(request: Request) {
   const input = parsed.value;
   // Shape only: the name and the query are a guest's own words.
   const detail = {
-    by: input.spsEventId ? "spsEventId" : "query",
+    by: input.spsEventId ? "spsEventId" : input.eventId ? "eventId" : input.anywhere ? "anywhere" : "query",
     spsEventId: input.spsEventId ?? undefined,
     nameWords: input.nameWords.length,
   };
