@@ -9,6 +9,7 @@ import { resolveEventStatuses } from "@/lib/events/status";
 import { INTAKE_SECTION_NAME, CURATED_SECTION_NAME } from "@/lib/sections/intake";
 import type { Json } from "@/lib/supabase/database.types";
 import { readAllRows } from "@/lib/supabase/paged";
+import { eventNameSearchFilters } from "@/lib/events/name-search";
 import { withNewGalleryDefaults } from "@/types/event-settings";
 import type { CrewAssignment } from "@/lib/event-intel/apply-gig";
 
@@ -127,7 +128,20 @@ export async function GET(request: NextRequest) {
      */
     if (q) {
       const safe = q.replace(/[%,()]/g, " ").trim();
-      if (safe) {
+      /**
+       * Words, not a phrase (2026-12-17). Every significant word must match a
+       * word of the name or type, in any order with others between: "AP
+       * Conference" finds "AP Annual Conference 2026". The phrase rule found
+       * nothing there. Same rule as TDP Books' event search
+       * (`@/lib/events/name-search`), proved equal on every real gallery name
+       * by `scripts/triage/archive-search-parity.ts`. A whole-query date
+       * fragment ("2022-06") and a query of only filler words ("photos") keep
+       * the phrase-and-date rule below.
+       */
+      const words = safe && !dateFragmentRange(safe) ? eventNameSearchFilters(safe) : null;
+      if (words) {
+        for (const f of words) query = query.or(f);
+      } else if (safe) {
         const clauses = [`name.ilike.%${safe}%`, `event_type.ilike.%${safe}%`];
         /**
          * A date fragment searches the DATE, not the name.

@@ -34,65 +34,16 @@ import {
   type GuestShareResponse,
 } from "./guest-share";
 
-// ── matching (pure) ────────────────────────────────────────────────────────
-
-/**
- * Words dropped from the QUERY only: they say "I want my photos", not which
- * event. Words that tell events apart (headshots, party, conference, wedding,
- * years) are deliberately not here.
- */
-export const EVENT_SEARCH_FILLER: ReadonlySet<string> = new Set([
-  "the", "a", "an", "of", "at", "for", "and", "in", "on", "my", "our", "to", "from", "with",
-  "event", "events", "photo", "photos", "picture", "pictures", "pics", "gallery",
-]);
-
-const PREFIX_MIN = 3;
-const DIGITS = /^\p{N}+$/u;
-
-/**
- * Text to comparable words: accents folded, lower case, split on anything that
- * is not a letter or a digit. A possessive leaves no stray "s"
- * ("Eric's Headshots" is eric, headshots).
- */
-export function tokenizeEventText(text: string): string[] {
-  return text
-    .normalize("NFKD")
-    .replace(/\p{M}+/gu, "")
-    .toLowerCase()
-    .replace(/(\p{L})['’]s(?![\p{L}\p{N}])/gu, "$1")
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
-}
-
-/** The query's words that say which event: its tokens minus the filler, each once. */
-export function significantQueryTokens(query: string): string[] {
-  return [...new Set(tokenizeEventText(query).filter((t) => !EVENT_SEARCH_FILLER.has(t)))];
-}
-
-/**
- * One query word against one word of an event name. Equal, or one is the start
- * of the other and the shorter has at least three characters ("aug" and
- * "august", "headshot" and "headshots"). A number must be equal: 2024 is not
- * 2025, and "20" is not "2024".
- */
-export function eventTokenMatches(queryToken: string, nameToken: string): boolean {
-  if (queryToken === nameToken) return true;
-  if (DIGITS.test(queryToken) || DIGITS.test(nameToken)) return false;
-  const [short, long] =
-    queryToken.length <= nameToken.length ? [queryToken, nameToken] : [nameToken, queryToken];
-  return short.length >= PREFIX_MIN && long.startsWith(short);
-}
-
-/**
- * Does an event with this name answer the query? Every significant query word
- * must match some word of the name. No significant word matches nothing: the
- * caller refuses that query before it gets here.
- */
-export function eventNameMatches(queryTokens: readonly string[], eventName: string): boolean {
-  if (queryTokens.length === 0) return false;
-  const nameTokens = tokenizeEventText(eventName);
-  return queryTokens.every((q) => nameTokens.some((n) => eventTokenMatches(q, n)));
-}
+// The word rule lives in `@/lib/events/name-search` (shared with the archive
+// search box since 2026-12-17); re-exported so callers here are unchanged.
+import { eventNameMatches, significantQueryTokens } from "@/lib/events/name-search";
+export {
+  EVENT_SEARCH_FILLER,
+  tokenizeEventText,
+  significantQueryTokens,
+  eventTokenMatches,
+  eventNameMatches,
+} from "@/lib/events/name-search";
 
 // ── input ──────────────────────────────────────────────────────────────────
 
