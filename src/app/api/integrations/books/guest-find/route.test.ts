@@ -271,9 +271,9 @@ describe("POST /api/integrations/books/guest-find: finding the guest", () => {
 
   it("answers none with no events when nothing is a candidate", async () => {
     const unknown = (await call(byId({ spsEventId: "11111111-1111-4111-8111-999999999999" }))).json;
-    expect(unknown).toEqual({ status: "none", events: [], share: null });
+    expect(unknown).toEqual({ status: "none", events: [], share: null, sharedEventId: null });
     const noName = (await call(byQuery({ query: "Grafana" }))).json;
-    expect(noName).toEqual({ status: "none", events: [], share: null });
+    expect(noName).toEqual({ status: "none", events: [], share: null, sharedEventId: null });
     expect(db.log.some(([, t]) => t === "images")).toBe(false);
   });
 });

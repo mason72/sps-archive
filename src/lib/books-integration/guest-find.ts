@@ -587,7 +587,7 @@ export async function resolveGuestFind(
     created: false,
     updated: false,
   };
-  if (candidates.length === 0) return { body: { status: "none", events: [], share: null }, audit };
+  if (candidates.length === 0) return { body: { status: "none", events: [], share: null, sharedEventId: null }, audit };
 
   // ── 2. the name's photos in each, one event at a time ──
   const photos = wide?.photos ?? new Map<string, MatchedPhoto[]>();
