@@ -86,6 +86,12 @@ const END = "([^[:alnum:]]|$)";
  * URL the gateway refuses. Eight already pins any real gallery down.
  */
 export const NAME_SEARCH_MAX_WORDS = 8;
+/**
+ * A typed word longer than this matches by its first this-many letters only:
+ * one unbroken pasted string must not build a URL the gateway refuses. It can
+ * only return MORE galleries, never fewer.
+ */
+export const NAME_SEARCH_MAX_WORD_LENGTH = 24;
 
 /**
  * The tokenizer folds accents (NFKD, marks dropped: "Aprés" is "apres"); a
@@ -132,6 +138,7 @@ export function eventWordPattern(token: string, opts: { accents?: boolean } = {}
   const fold = (t: string) =>
     opts.accents === false ? t : [...t].map((ch) => ACCENTED[ch] ?? ch).join("");
   if (DIGITS.test(token) || token.length < PREFIX_MIN) return `${START}${fold(token)}${END}`;
+  if (token.length > NAME_SEARCH_MAX_WORD_LENGTH) return `${START}${fold(token.slice(0, NAME_SEARCH_MAX_WORD_LENGTH))}`;
   // The shortest prefix that may stand for a whole name word: three
   // characters, and never all digits (a digit word must equal the query).
   let base = PREFIX_MIN;
@@ -168,7 +175,13 @@ export interface NameSearchFilterOptions {
  */
 export function eventNameSearchFilters(query: string, opts: NameSearchFilterOptions = {}): string[] | null {
   const columns = opts.columns ?? ["name", "event_type"];
-  const tokens = significantQueryTokens(query).slice(0, NAME_SEARCH_MAX_WORDS);
+  // Past the cap, number words are kept first: a year is usually the word
+  // that tells two galleries apart. Dropping words only ever widens the answer.
+  const all = significantQueryTokens(query);
+  const tokens =
+    all.length <= NAME_SEARCH_MAX_WORDS
+      ? all
+      : [...all.filter((t) => DIGITS.test(t)), ...all.filter((t) => !DIGITS.test(t))].slice(0, NAME_SEARCH_MAX_WORDS);
   if (tokens.length === 0) return null;
   return tokens.map((token) => {
     // Event types are plain English words ("wedding", "headshot"), so only

@@ -98,4 +98,15 @@ describe("the archive's word search", () => {
     // platform-gotchas). This worst case runs live in archive-search-parity.ts.
     expect(encoded.length).toBeLessThan(10_000);
   });
+
+  it("past the word cap a year is kept, and a huge word matches by its start", () => {
+    const f = eventNameSearchFilters("College Board AP Annual Conference Headshots Day One Session 2026")!;
+    expect(f).toHaveLength(NAME_SEARCH_MAX_WORDS);
+    expect(f.some((g) => g.includes("event_date.gte.2026-01-01"))).toBe(true);
+    const huge = "x".repeat(200);
+    const p = eventWordPattern(huge)!;
+    expect(p.length).toBeLessThan(80);
+    expect(jsRegex(p).test(`Gallery ${huge}`)).toBe(true);
+  });
 });
+
