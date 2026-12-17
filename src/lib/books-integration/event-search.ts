@@ -44,7 +44,7 @@ import {
 
 // The word rule lives in `@/lib/events/name-search` (shared with the archive
 // search box since 2026-12-17); re-exported so callers here are unchanged.
-import { eventNameMatches, significantQueryTokens } from "@/lib/events/name-search";
+import { eventNameMatches, eventTokenMatches, significantQueryTokens, tokenizeEventText } from "@/lib/events/name-search";
 export {
   EVENT_SEARCH_FILLER,
   tokenizeEventText,
