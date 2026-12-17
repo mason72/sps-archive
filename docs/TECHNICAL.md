@@ -231,6 +231,7 @@ Auth, account, and billing:
 
 Events & images:
 - `GET/POST /api/events`, `GET/PATCH/DELETE /api/events/[eventId]`
+  - **Archive search (`GET /api/events?q=`, words since 2026-12-17):** every significant word of the query must match a word of the name or event type, in any order ("AP Conference" finds "AP Annual Conference 2026"; the old whole-phrase match found nothing). One rule with TDP Books' event search, in `src/lib/events/name-search.ts`: `eventNameMatches` in JavaScript, `eventNameSearchFilters` as Postgres regex filters (one `.or()` per word, so the search still pages in the database). Words under three letters and numbers match whole words only ("AP" never hits "Japan"); longer words match by prefix either way from three letters; a typed year also matches the event date; plain letters match accented ones. A query that is a date ("2022-06") or only filler ("photos") keeps the old phrase-and-date rule. Prove a change with `npx tsx scripts/triage/archive-search-parity.ts` (both rules over every real gallery name; 0 disagreements over 386 queries on 2026-12-17). Postgres's `\m`/`\M` treat `_` as a letter, which is why the patterns spell out their word edges.
 - `/api/events/[eventId]/duplicate`, `/processing-status`, `/retry-processing`, `/share-readiness`, `/favorites`, `/emails`
 - `GET/PATCH/DELETE /api/images/[imageId]`, `POST /api/images/batch`
 

@@ -26,6 +26,7 @@ import {
 } from "@/components/faces/FaceCircleCrop";
 
 import { SuggestionReview } from "./SuggestionReview";
+import { QueueHeading, useQueueCollapsed } from "./QueueToggle";
 
 interface SuggestionCard {
   id: string;
@@ -48,6 +49,7 @@ interface SuggestionCard {
 const SURE = 0.9;
 
 export function IdentitySuggestions() {
+  const [collapsed, toggleCollapsed] = useQueueCollapsed("suggestions");
   const router = useRouter();
   const [cards, setCards] = useState<SuggestionCard[] | null>(null);
   const [pendingTotal, setPendingTotal] = useState(0);
@@ -223,13 +225,12 @@ export function IdentitySuggestions() {
   return (
     <section className="mb-14">
       <div className="mb-5 flex items-baseline justify-between">
-        <p className="label-caps">
-          Who is this?
+        <QueueHeading collapsed={collapsed} onToggle={toggleCollapsed} controls="people-queue-suggestions">
           <span className="ml-2 normal-case tracking-normal text-stone-300">
             the archive thinks it knows · {pendingTotal.toLocaleString()}{" "}
             waiting
           </span>
-        </p>
+        </QueueHeading>
         <div className="flex items-baseline gap-4">
           {/* The wall is sorted LEAST confident first, so the cards on screen are
               the ones that need a person. This clears the near-certain tail in
@@ -295,7 +296,7 @@ export function IdentitySuggestions() {
           </button>
         </p>
       )}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div id="people-queue-suggestions" className={`${collapsed ? "hidden" : "grid"} gap-4 sm:grid-cols-2 xl:grid-cols-4`}>
         {(cards ?? []).map((card) => (
           <div key={card.id} className="border border-stone-200 bg-white p-4">
             {/* The faces and the question open the photos behind them — a

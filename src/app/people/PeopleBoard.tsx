@@ -294,6 +294,7 @@ export function PeopleBoard({ people, builtAt }: { people: PersonCard[]; builtAt
     [people, heroes]
   );
 
+  const searching = query.trim() !== "";
   const openAt = openKey ? filtered.findIndex((p) => p.key === openKey) : -1;
   const open = openAt >= 0 ? filtered[openAt] : null;
 
@@ -365,11 +366,17 @@ export function PeopleBoard({ people, builtAt }: { people: PersonCard[]; builtAt
         </span>
       </div>
 
-      {/* ─── The naming engine's queue (renders nothing when empty) ─── */}
-      <IdentitySuggestions />
+      {/* ─── The review queues and the crew wall step aside while you search
+          (2026-12-17): with hundreds of cards waiting, the matches for a typed
+          name sat far below the fold. HIDDEN, not unmounted, so their loaded
+          cards and any half-done review survive a search. ─── */}
+      <div className={searching ? "hidden" : undefined}>
+        {/* The naming engine's queue (renders nothing when empty) */}
+        <IdentitySuggestions />
 
-      {/* ─── What the engine applied itself, awaiting a glance (renders nothing when empty) ─── */}
-      <AutoMatched />
+        {/* What the engine applied itself, awaiting a glance (renders nothing when empty) */}
+        <AutoMatched />
+      </div>
 
       {/* ─── Wall of fame ─── */}
       {podium.length > 0 && (
@@ -391,7 +398,9 @@ export function PeopleBoard({ people, builtAt }: { people: PersonCard[]; builtAt
       )}
 
       {/* ─── Your crew ─── (self-gating: renders nothing without Event Intel) */}
-      <CrewWall />
+      <div className={searching ? "hidden" : undefined}>
+        <CrewWall />
+      </div>
 
       {/* ─── Everyone ─── */}
       {shown.length > 0 && (
