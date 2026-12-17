@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   eventNameMatches,
   eventNameSearchFilters,
-  eventWordPatterns,
+  eventWordPattern,
+  NAME_SEARCH_MAX_WORDS,
   significantQueryTokens,
 } from "./name-search";
 
@@ -14,12 +15,15 @@ import {
  * translated, over names chosen for their edges.
  */
 function jsRegex(pattern: string): RegExp {
-  return new RegExp(pattern.replace(/\[:alpha:\]/g, "\\p{L}").replace(/\[:digit:\]/g, "\\p{N}"), "iu");
+  return new RegExp(pattern.replace(/\[:alnum:\]/g, "\\p{L}\\p{N}"), "iu");
 }
 function viaPatterns(query: string, name: string): boolean {
   const tokens = significantQueryTokens(query);
   if (tokens.length === 0) return false;
-  return tokens.every((t) => eventWordPatterns(t).some((p) => jsRegex(p).test(name)));
+  return tokens.every((t) => {
+    const p = eventWordPattern(t);
+    return p !== null && jsRegex(p).test(name);
+  });
 }
 
 const NAMES = [
@@ -35,11 +39,17 @@ const NAMES = [
   "WebexOne 2025",
   "AI Summit",
   "Maintenance Party",
+  "Summit 2025",
+  "100 Club",
+  "Ștefan & Ioana",
+  "Søren Kickoff",
+  "Bogotá Retreat",
 ];
 const QUERIES = [
   "AP Conference", "ap", "AP Japan", "conf", "conference ap", "2026", "2025", "202", "aprés", "apres",
   "preparate", "eric", "erics", "eric's", "headshots", "headshot", "head", "aug", "august", "q4", "q",
   "webex", "webexone", "ai", "ain", "main", "party", "sko", "postman", "snow", "u.s.",
+  "2025q4", "100k", "stefan", "ștefan", "soren", "søren", "bogota", "bog", "summ", "summits",
 ];
 
 describe("the archive's word search", () => {
@@ -77,5 +87,15 @@ describe("the archive's word search", () => {
         for (const value of f.match(/"[^"]*"/g) ?? []) expect(value.slice(1, -1)).not.toMatch(/["\\,]/);
       }
     }
+  });
+
+  it("a long pasted query stays a request the gateway accepts", () => {
+    const long = "College Board AP Annual Conference 2026 Headshots internationalization Retrospective Celebration Extravaganza";
+    const filters = eventNameSearchFilters(long)!;
+    expect(filters).toHaveLength(NAME_SEARCH_MAX_WORDS);
+    const encoded = filters.map((f) => new URLSearchParams({ or: `(${f})` }).toString()).join("&");
+    // A GET of ~16 KB of in() list failed as a bare "fetch failed" (lesson in
+    // platform-gotchas). This worst case runs live in archive-search-parity.ts.
+    expect(encoded.length).toBeLessThan(10_000);
   });
 });

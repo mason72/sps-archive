@@ -115,6 +115,16 @@ async function main() {
   const ap = jsMatch("AP Conference");
   console.log(`"AP Conference" finds: ${[...ap].map((id) => events.find((e) => e.id === id)?.name).join(" | ")}`);
 
+  // ── the largest request the route can send: 8 long words, both columns ──
+  const longest =
+    "College Board AP Annual Conference 2026 Headshots internationalization Retrospective Celebration Extravaganza";
+  const longFilters = eventNameSearchFilters(longest)!;
+  const bytes = longFilters.map((f) => new URLSearchParams({ or: `(${f})` }).toString()).join("&").length;
+  let lq = db.from("events").select("id").eq("user_id", owner);
+  for (const f of longFilters) lq = lq.or(f);
+  const { error: longError } = await lq.limit(1);
+  console.log(`longest request (${bytes} bytes of filter): ${longError ? `REFUSED: ${longError.message}` : "accepted"}`);
+
   // ── control: the old phrase rule must disagree, or this check proves nothing ──
   const oldRows = (await readAllRows(() =>
     db.from("events").select("id").eq("user_id", owner).ilike("name", "%AP Conference%")
@@ -123,7 +133,7 @@ async function main() {
   console.log(`control (old phrase rule on "AP Conference"): ${oldRows.length} vs ${ap.size} -> ${controlFails ? "disagrees, as it must" : "AGREES: control is broken"}`);
 
   console.log(`${checked} queries checked (${nonEmpty} with matches), ${disagreements} disagreements`);
-  process.exit(disagreements === 0 && controlFails ? 0 : 1);
+  process.exit(disagreements === 0 && controlFails && !longError ? 0 : 1);
 }
 
 main().catch((err) => {

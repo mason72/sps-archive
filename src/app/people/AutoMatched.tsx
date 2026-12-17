@@ -161,6 +161,7 @@ export function AutoMatched() {
     <section className="mb-14">
       <div className="mb-5 flex items-baseline justify-between">
         <QueueHeading collapsed={collapsed} onToggle={toggleCollapsed} controls="people-queue-auto-matched">
+          Auto-matched
           <span className="ml-2 normal-case tracking-normal text-stone-300">
             the archive applied these itself · {total.toLocaleString()} to
             glance at

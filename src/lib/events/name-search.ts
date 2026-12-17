@@ -77,50 +77,69 @@ export function eventNameMatches(queryTokens: readonly string[], eventName: stri
 
 const WORD = /^[\p{L}\p{N}]+$/u;
 /** A word starts here: the name's start, or after anything but a letter or digit. */
-const START = "(^|[^[:alpha:][:digit:]])";
+const START = "(^|[^[:alnum:]])";
 /** A word ends here: the name's end, or before anything but a letter or digit. */
-const END = "([^[:alpha:][:digit:]]|$)";
+const END = "([^[:alnum:]]|$)";
 /**
- * The tokenizer folds accents ("Aprés" is "apres"); a database filter cannot
- * without an extension, so each plain letter of a token also accepts its
- * accented forms. Measured on 2026-12-17: 13 of 1,490 gallery names carry one.
+ * At most this many words go to the database. Each word is one regex per
+ * column in the request URL; a pasted gallery name of 20 words would build a
+ * URL the gateway refuses. Eight already pins any real gallery down.
  */
-const ACCENTED: Readonly<Record<string, string>> = {
-  a: "[aàáâãäåāăą]",
-  c: "[cçćč]",
-  e: "[eèéêëēėęě]",
-  i: "[iìíîïīį]",
-  n: "[nñńň]",
-  o: "[oòóôõöøō]",
-  u: "[uùúûüūůű]",
-  y: "[yýÿ]",
-  s: "[sśšş]",
-  z: "[zźżž]",
-};
+export const NAME_SEARCH_MAX_WORDS = 8;
 
 /**
- * Postgres regular expressions (run case-insensitively, `imatch`) that between
- * them match a name word `w` exactly when `eventTokenMatches(token, w)`:
+ * The tokenizer folds accents (NFKD, marks dropped: "Aprés" is "apres"); a
+ * database filter cannot without an extension, so each plain letter of a token
+ * also accepts the accented letters that FOLD TO IT, generated from the same
+ * fold so the two sides cannot drift. Latin letters U+00C0 to U+024F only (the
+ * rarer Latin Extended Additional block would triple the URL for letters no
+ * gallery name uses; measured 2026-12-17: 13 of 1,490 names carry an accent,
+ * all inside this range).
+ */
+const ACCENTED: Readonly<Record<string, string>> = (() => {
+  const by = new Map<string, string[]>();
+  for (let cp = 0xc0; cp <= 0x24f; cp++) {
+    const ch = String.fromCodePoint(cp);
+    if (ch.toLowerCase() !== ch) continue; // imatch is case-insensitive
+    const base = ch.normalize("NFKD").replace(/\p{M}+/gu, "");
+    if (/^[a-z]$/.test(base)) by.set(base, [...(by.get(base) ?? []), ch]);
+  }
+  return Object.fromEntries([...by].map(([b, list]) => [b, `[${b}${list.join("")}]`]));
+})();
+
+
+/**
+ * ONE Postgres regular expression (run case-insensitively, `imatch`) that
+ * matches a name exactly when some word of it satisfies
+ * `eventTokenMatches(token, word)`:
  *
  *  - a number, or a word under three characters, must be a whole word
  *    ("AP" never matches inside "Japan" or "happy");
- *  - otherwise a name word that STARTS with the token ("confer" finds
- *    "Conference"), or a name word that the token starts with, three
- *    characters or more ("headshots" finds "Headshot").
+ *  - otherwise the name word STARTS with the token ("confer" finds
+ *    "Conference"), or the token starts with the name word, which is at least
+ *    three characters and not all digits ("headshots" finds "Headshot",
+ *    "2025q4" does not find "2025"). Written as
+ *    `START(?:token|prefix(?:x(?:y)?)?END)`, so each letter appears twice at
+ *    most rather than once per prefix length.
  *
- * Word edges are written out as "not a letter or digit" rather than
- * Postgres's `\m`/`\M`, because those count `_` as part of a word: with them
- * "2026" missed "PostmanSKO_2026", which the tokenizer splits on the `_`.
- * A token is only letters and digits, so it carries no regex syntax; anything
- * else returns no pattern at all.
+ * Word edges are spelled out rather than Postgres's `\m`/`\M`, because those
+ * count `_` as part of a word: with them "2026" missed "PostmanSKO_2026",
+ * which the tokenizer splits on the `_`. A token is only letters and digits,
+ * so it carries no regex syntax; anything else returns null.
  */
-export function eventWordPatterns(token: string): string[] {
-  if (!WORD.test(token)) return [];
-  const fold = (t: string) => [...t].map((ch) => ACCENTED[ch] ?? ch).join("");
-  if (DIGITS.test(token) || token.length < PREFIX_MIN) return [`${START}${fold(token)}${END}`];
-  const out = [`${START}${fold(token)}`];
-  for (let n = PREFIX_MIN; n < token.length; n++) out.push(`${START}${fold(token.slice(0, n))}${END}`);
-  return out;
+export function eventWordPattern(token: string, opts: { accents?: boolean } = {}): string | null {
+  if (!WORD.test(token)) return null;
+  const fold = (t: string) =>
+    opts.accents === false ? t : [...t].map((ch) => ACCENTED[ch] ?? ch).join("");
+  if (DIGITS.test(token) || token.length < PREFIX_MIN) return `${START}${fold(token)}${END}`;
+  // The shortest prefix that may stand for a whole name word: three
+  // characters, and never all digits (a digit word must equal the query).
+  let base = PREFIX_MIN;
+  while (base < token.length && DIGITS.test(token.slice(0, base))) base++;
+  if (base >= token.length) return `${START}${fold(token)}`;
+  let nested = "";
+  for (let i = token.length - 2; i >= base; i--) nested = `(?:${fold(token[i])}${nested})?`;
+  return `${START}(?:${fold(token)}|${fold(token.slice(0, base))}${nested}${END})`;
 }
 
 /** A plausible year typed as a word: the half-open range of its dates. */
@@ -139,25 +158,29 @@ export interface NameSearchFilterOptions {
 }
 
 /**
- * The archive search as PostgREST `or` filters: one per significant word,
- * applied with one `.or()` call each, which PostgREST ANDs together. So every
- * word must match, in any order, with other words in between: "AP Conference"
- * finds "AP Annual Conference 2026". Null when no significant word is left
- * ("photos", "the"); the caller decides what that means.
- *
- * Values are double-quoted so PostgREST reads the backslashes literally;
- * inside quotes PostgREST takes `\\` as one backslash.
+ * The archive search as PostgREST `or` filters: one per significant word (the
+ * first `NAME_SEARCH_MAX_WORDS`), applied with one `.or()` call each, which
+ * PostgREST ANDs together. So every word must match, in any order, with other
+ * words in between: "AP Conference" finds "AP Annual Conference 2026". Null
+ * when no significant word is left ("photos", "the"); the caller decides what
+ * that means. Values are double-quoted, which PostgREST needs for the
+ * pattern's parentheses and commas-free brackets.
  */
 export function eventNameSearchFilters(query: string, opts: NameSearchFilterOptions = {}): string[] | null {
   const columns = opts.columns ?? ["name", "event_type"];
-  const tokens = significantQueryTokens(query);
+  const tokens = significantQueryTokens(query).slice(0, NAME_SEARCH_MAX_WORDS);
   if (tokens.length === 0) return null;
   return tokens.map((token) => {
-    const clauses = eventWordPatterns(token).flatMap((p) =>
-      columns.map((c) => `${c}.imatch."${p.replace(/\\/g, "\\\\")}"`)
-    );
+    // Event types are plain English words ("wedding", "headshot"), so only
+    // the name pays for accent classes: they are most of the URL's bytes.
+    const clauses = columns.flatMap((c) => {
+      const p = eventWordPattern(token, { accents: c !== "event_type" });
+      return p ? [`${c}.imatch."${p}"`] : [];
+    });
     const year = opts.yearMatchesDate === false ? null : yearRange(token);
     if (year) clauses.push(`and(event_date.gte.${year.from},event_date.lt.${year.to})`);
-    return clauses.join(",");
+    // A token is letters and digits, so p is never null in practice; an
+    // empty group would match nothing rather than everything.
+    return clauses.length ? clauses.join(",") : "id.is.null";
   });
 }

@@ -226,6 +226,7 @@ export function IdentitySuggestions() {
     <section className="mb-14">
       <div className="mb-5 flex items-baseline justify-between">
         <QueueHeading collapsed={collapsed} onToggle={toggleCollapsed} controls="people-queue-suggestions">
+          Who is this?
           <span className="ml-2 normal-case tracking-normal text-stone-300">
             the archive thinks it knows · {pendingTotal.toLocaleString()}{" "}
             waiting
