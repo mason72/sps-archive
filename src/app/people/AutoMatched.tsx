@@ -24,6 +24,7 @@ import {
 } from "@/components/faces/FaceCircleCrop";
 
 import { SuggestionReview } from "./SuggestionReview";
+import { QueueHeading, useQueueCollapsed } from "./QueueToggle";
 
 interface AutoCard {
   id: string;
@@ -40,6 +41,7 @@ interface AutoCard {
 }
 
 export function AutoMatched() {
+  const [collapsed, toggleCollapsed] = useQueueCollapsed("auto-matched");
   const router = useRouter();
   const [cards, setCards] = useState<AutoCard[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -158,13 +160,13 @@ export function AutoMatched() {
   return (
     <section className="mb-14">
       <div className="mb-5 flex items-baseline justify-between">
-        <p className="label-caps">
+        <QueueHeading collapsed={collapsed} onToggle={toggleCollapsed} controls="people-queue-auto-matched">
           Auto-matched
           <span className="ml-2 normal-case tracking-normal text-stone-300">
             the archive applied these itself · {total.toLocaleString()} to
             glance at
           </span>
-        </p>
+        </QueueHeading>
         <div className="flex items-baseline gap-4">
           {total > 1 && (
             <button
@@ -206,7 +208,7 @@ export function AutoMatched() {
           </button>
         </p>
       )}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div id="people-queue-auto-matched" className={`${collapsed ? "hidden" : "grid"} gap-4 sm:grid-cols-2 xl:grid-cols-4`}>
         {(cards ?? []).map((card) => (
           <div key={card.id} className="border border-stone-200 bg-white p-4">
             <button
