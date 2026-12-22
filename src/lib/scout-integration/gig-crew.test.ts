@@ -51,7 +51,13 @@ describe("gigCrewFor", () => {
   it("passes attendee emails through lower-cased, named from the roster by alias", () => {
     const g = gigCrewFor(ev, index);
     expect(g.crew.filter((m) => m.source === "attendee")).toEqual([
-      { email: "joeynags@gmail.com", display_name: "Joey", source: "attendee", on_roster: true },
+      {
+        email: "joeynags@gmail.com",
+        display_name: "Joey",
+        source: "attendee",
+        on_roster: true,
+        also_invited: ["joey@twodudesphoto.com"], // still one person, but no address is lost
+      },
       { email: "freelancer@example.com", display_name: "Pat Freelance", source: "attendee", on_roster: false },
     ]);
   });

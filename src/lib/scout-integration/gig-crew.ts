@@ -39,6 +39,12 @@ export interface GigCrewMember {
    * invite", never as crew.
    */
   on_roster: boolean;
+  /**
+   * The same person's OTHER addresses on this invite. One person appears once,
+   * under whichever address comes first, and that can be an old one: Scout knew
+   * the crew member only by the second and dropped them from three gigs.
+   */
+  also_invited?: string[];
 }
 
 export interface GigCrew {
@@ -117,8 +123,12 @@ export function gigCrewFor(ev: CalendarEventLike, index: RosterIndex): GigCrew {
     const email = a.email.toLowerCase();
     if (NOT_A_PERSON.test(email) || seenEmails.has(email)) continue;
     const row = index.byEmail.get(email) ?? null;
-    if (row && seenCrewIds.has(row.id)) continue;
     seenEmails.add(email);
+    if (row && seenCrewIds.has(row.id)) {
+      const first = crew.find((c) => c.email && index.byEmail.get(c.email)?.id === row.id);
+      if (first) (first.also_invited ??= []).push(email);
+      continue;
+    }
     if (row) seenCrewIds.add(row.id);
     crew.push({
       email,
