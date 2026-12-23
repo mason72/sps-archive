@@ -827,6 +827,9 @@ export interface PostcardDetail {
   /** Faces just under the auto bar, offered to a human as "Is this X?" (never a tag by themselves),
    *  each with where that face is in the photo so Scout can draw a box on it. */
   crew_suggestions: (CrewSuggestion & { box: FaceBox | null })[];
+  /** Where every face in the photo is, biggest first: positions only, never whose. Scout frames its
+   *  city tiles on them. Empty until the photo is ready, and for a clip. */
+  faces: FaceBox[];
   published_target: string | null;
   published_at: string | null;
   /** The client gallery holding this postcard's BTS copy, if placed. */
@@ -856,14 +859,24 @@ export async function withFaceBoxes(
     .eq("image_id", imageId)
     .in("id", suggestions.map((s) => s.face_id));
   if (error) throw error;
+  const boxes = new Map((data ?? []).map((f) => [f.id, faceBox(f)]));
+  return suggestions.map((s) => ({ ...s, box: boxes.get(s.face_id) ?? null }));
+}
+
+/** A stored face as a box, or null when its numbers are not fractions of a photo. */
+function faceBox(f: { bbox_x: number; bbox_y: number; bbox_w: number; bbox_h: number }): FaceBox | null {
   const r4 = (n: number) => Math.round(n * 10000) / 10000;
   const unit = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1;
-  const boxes = new Map<string, FaceBox>();
-  for (const f of data ?? []) {
-    if (![f.bbox_x, f.bbox_y, f.bbox_w, f.bbox_h].every(unit) || f.bbox_w === 0 || f.bbox_h === 0) continue;
-    boxes.set(f.id, { x: r4(f.bbox_x), y: r4(f.bbox_y), w: r4(f.bbox_w), h: r4(f.bbox_h) });
-  }
-  return suggestions.map((s) => ({ ...s, box: boxes.get(s.face_id) ?? null }));
+  if (![f.bbox_x, f.bbox_y, f.bbox_w, f.bbox_h].every(unit) || f.bbox_w === 0 || f.bbox_h === 0) return null;
+  return { x: r4(f.bbox_x), y: r4(f.bbox_y), w: r4(f.bbox_w), h: r4(f.bbox_h) };
+}
+
+/** Every face in the photo, biggest first, at most 40. Positions only: no ids, no names. */
+export async function photoFaces(db: ScoutDb, imageId: string): Promise<FaceBox[]> {
+  const { data, error } = await db.from("faces").select("bbox_x, bbox_y, bbox_w, bbox_h").eq("image_id", imageId);
+  if (error) throw error;
+  return (data ?? []).map(faceBox).filter((b): b is FaceBox => b !== null)
+    .sort((a, b) => b.w * b.h - a.w * a.h).slice(0, 40);
 }
 
 export async function postcardDetail(db: ScoutDb, postcardId: string): Promise<PostcardDetail> {
@@ -873,6 +886,7 @@ export async function postcardDetail(db: ScoutDb, postcardId: string): Promise<P
 
   let crew: CrewInPhoto[] = [];
   let crew_suggestions: (CrewSuggestion & { box: FaceBox | null })[] = [];
+  let faces: FaceBox[] = [];
   // A clip has no detected faces (the face lane reads images), so no crew.
   if (status === "ready" && image.media_type !== "video") {
     const ownerId = await loadOwnerUserId(db);
@@ -896,6 +910,7 @@ export async function postcardDetail(db: ScoutDb, postcardId: string): Promise<P
     }
     crew = pickCrewMatches(rows, roster);
     crew_suggestions = await withFaceBoxes(db, link.image_id, pickCrewSuggestions(rows, roster, crew));
+    faces = await photoFaces(db, link.image_id);
   }
 
   return {
@@ -905,6 +920,7 @@ export async function postcardDetail(db: ScoutDb, postcardId: string): Promise<P
     aesthetic_score: image.aesthetic_score ?? null,
     crew,
     crew_suggestions,
+    faces,
     published_target: link.published_target,
     published_at: link.published_at,
     client_event_id: link.client_event_id ?? null,
