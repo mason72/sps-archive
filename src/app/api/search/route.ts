@@ -10,6 +10,7 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { readAllRows } from "@/lib/supabase/paged";
 import { applyFaceCountRule, faceCountRule } from "@/lib/ai-index/face-count-query";
 import { coverUploadIdsAmong } from "@/lib/sections/gallery-members";
+import { eventFacts } from "@/lib/picks/resolve";
 
 type SupabaseDB = ReturnType<typeof createServiceClient>;
 
@@ -115,7 +116,9 @@ export async function GET(request: NextRequest) {
       if (filenameResults.length > 0 || searchType === "filename") {
         return NextResponse.json({
           type: "filename",
-          results: filenameResults,
+          results: requestedEventId
+            ? filenameResults
+            : await withGallery(supabase, user!.id, filenameResults),
           count: filenameResults.length,
         });
       }
@@ -140,7 +143,9 @@ export async function GET(request: NextRequest) {
       );
       return NextResponse.json({
         type: "semantic",
-        results: semanticResults,
+        results: requestedEventId
+          ? semanticResults
+          : await withGallery(supabase, user!.id, semanticResults),
         count: semanticResults.length,
       });
     }
@@ -333,6 +338,23 @@ async function searchBySemantic(
       };
     })
   );
+}
+
+/**
+ * Which gallery each archive-wide result came from, and whether that gallery is
+ * behind a password: the search page names the gallery and will not let a
+ * locked photo onto a picks link.
+ */
+async function withGallery<T extends { eventId: unknown }>(
+  supabase: SupabaseDB,
+  userId: string,
+  results: T[]
+): Promise<(T & { eventName: string; locked: boolean })[]> {
+  const facts = await eventFacts(supabase, userId, results.map((r) => String(r.eventId)));
+  return results.map((r) => {
+    const event = facts.get(String(r.eventId));
+    return { ...r, eventName: event?.name ?? "", locked: event?.locked ?? true };
+  });
 }
 
 /**

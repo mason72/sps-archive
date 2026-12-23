@@ -45,6 +45,9 @@ snapshot face removed). Calibration: `scripts/triage/auto-confirm-margin.ts`
   no storage/DB credentials, persistence happens in Next.js.
 - `embed_text` (CPU, 6GB — Gemma vocab is 1.2GB): search/scene queries never
   wait on a GPU. ~1s warm, ~15-20s cold (UI shows a "warming up" hint).
+  Two cores and shared containers since 2026-12-22: on Modal's default eighth of
+  a core one phrase took ~1.6 s, and two queries together started a second, cold
+  container (~16 s). Billed only while a container is up (5 idle minutes).
 - `embed_selfie` (GPU class method): guest selfie → embedding IN MEMORY, never
   stored anywhere. Also the crew-face tag path. **Cold start is the whole
   latency**: measured 23–44s cold vs 0.6–1.4s warm (`usage_events`, kind

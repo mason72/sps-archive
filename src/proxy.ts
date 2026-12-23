@@ -23,7 +23,7 @@ const PERSISTENT_MAX_AGE = 60 * 60 * 24 * 400;
  *
  * Public app routes (no auth required):
  *   /, /login, /signup, /signup/confirm, /forgot-password, /reset-password,
- *   /auth/callback, /gallery/*, /api/gallery/*, /recap/*, /api/recap/*, /api/inngest,
+ *   /auth/callback, /gallery/*, /api/gallery/*, /picks/*, /recap/*, /api/recap/*, /api/inngest,
  *   /api/stripe/webhook, /api/webhooks/resend (Svix-signed), /api/site/*,
  *   /api/waitlist, /api/guest-list/* (token-authenticated), /dev/*,
  *   /api/integrations/scout/* (X-Scout-Key-authenticated),
@@ -155,6 +155,9 @@ export async function proxy(request: NextRequest) {
     // route), so the session gate here would only lock the client out.
     pathname.startsWith("/recap/") ||
     pathname.startsWith("/api/recap/") ||
+    // A picks link and its photos (src/lib/picks): the slug is the credential.
+    // Only the page. /api/picks is the owner's side and needs the session.
+    pathname.startsWith("/picks/") ||
     pathname.startsWith("/api/inngest") ||
     pathname.startsWith("/api/stripe/webhook") ||
     // Resend delivery events; the Svix signature is checked in the route.

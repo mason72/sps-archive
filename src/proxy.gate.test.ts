@@ -59,3 +59,25 @@ describe("proxy membership gate", () => {
     }
   });
 });
+
+describe("proxy: picks links", () => {
+  beforeEach(() => {
+    h.user = null;
+  });
+
+  it("opens the shared page and its photos to anyone", async () => {
+    for (const path of ["/picks/abc", "/picks/abc/photo/0123"]) {
+      const res = await get(path);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("location")).toBeNull();
+    }
+  });
+
+  it("keeps the owner's side behind sign-in", async () => {
+    for (const path of ["/api/picks", "/api/picks/abc", "/api/search/warm", "/picksomething"]) {
+      const res = await get(path);
+      expect(res.status, path).toBe(307);
+      expect(new URL(res.headers.get("location")!).pathname, path).toBe("/login");
+    }
+  });
+});

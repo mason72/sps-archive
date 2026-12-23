@@ -22,6 +22,12 @@ interface SearchBarProps {
   onClear?: () => void;
   /** Fires whenever a request starts or finishes, so the page can show a wait. */
   onSearchingChange?: (searching: boolean) => void;
+  /** A search failed (not one replaced by a newer search). */
+  onError?: () => void;
+  /** "semantic" skips filenames; the default tries filenames first. */
+  searchType?: "auto" | "semantic";
+  /** How many results to ask for (the server caps it at 200). */
+  limit?: number;
   /** Placeholder override */
   placeholder?: string;
   /** Seed the (uncontrolled) input and run that search on mount — used by
@@ -56,6 +62,9 @@ export function SearchBar({
   onResults,
   onClear,
   onSearchingChange,
+  onError,
+  searchType = "auto",
+  limit = 50,
   placeholder,
   initialQuery,
   value,
@@ -76,46 +85,64 @@ export function SearchBar({
   // query after idle cold-starts the text encoder (~15-20s); say so instead
   // of looking hung.
   const [isSlow, setIsSlow] = useState(false);
-  // Auto: filename hits win, anything else falls through to semantic. The
-  // controlled (editor filter) mode never fetches, so this only drives the
-  // global search page.
-  const searchType = "auto";
+  // The search in flight. A newer one cancels it: a slow "hat" must not land
+  // on top of the results for "hats".
+  const inFlightRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const slowRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const performSearch = useCallback(
     async (searchQuery: string) => {
+      inFlightRef.current?.abort();
       if (!searchQuery.trim()) {
         onClear?.();
         return;
       }
 
+      const mine = new AbortController();
+      inFlightRef.current = mine;
+      clearTimeout(slowRef.current);
       setIsSearching(true);
       slowRef.current = setTimeout(() => setIsSlow(true), 2500);
       try {
         const params = new URLSearchParams({
           q: searchQuery,
           type: searchType,
-          limit: "50",
+          limit: String(limit),
         });
         if (eventId) params.set("eventId", eventId);
 
-        const response = await fetch(`/api/search?${params}`);
+        const response = await fetch(`/api/search?${params}`, { signal: mine.signal });
         if (!response.ok) throw new Error("Search failed");
 
         const data = await response.json();
+        if (mine.signal.aborted) return;
         onResults?.(data.results, data.type);
       } catch (error) {
+        if (mine.signal.aborted) return;
         console.error("Search error:", error);
+        onError?.();
       } finally {
+        // Replaced by a newer search, which owns the spinner now.
+        if (inFlightRef.current !== mine) return;
+        inFlightRef.current = null;
         clearTimeout(slowRef.current);
         setIsSlow(false);
         setIsSearching(false);
       }
     },
-    [eventId, searchType, onResults, onClear]
+    [eventId, searchType, limit, onResults, onClear, onError]
   );
+
+  /** The box was emptied: whatever is still running no longer matters. */
+  const stopSearch = useCallback(() => {
+    inFlightRef.current?.abort();
+    inFlightRef.current = null;
+    clearTimeout(slowRef.current);
+    setIsSlow(false);
+    setIsSearching(false);
+  }, []);
 
   // Tracks the previous query so onClear fires only on the non-empty → empty
   // transition. Calling it on every empty-query effect run looped: onClear →
@@ -135,13 +162,14 @@ export function SearchBar({
       debounceRef.current = setTimeout(() => performSearch(query), 400);
     } else if (hadQueryRef.current) {
       hadQueryRef.current = false;
+      stopSearch();
       onClear?.();
     }
 
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, [controlled, query, performSearch, onClear, searchType]);
+  }, [controlled, query, performSearch, stopSearch, onClear, searchType]);
 
   const handleClear = () => {
     setQuery("");
@@ -164,6 +192,12 @@ export function SearchBar({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            // Now, not after the pause; and the way to retry a failed search.
+            if (e.key !== "Enter" || controlled || e.nativeEvent.isComposing) return;
+            clearTimeout(debounceRef.current);
+            void performSearch(query);
+          }}
           placeholder={placeholder || "Search by filename..."}
           className="h-12 w-full border-b border-stone-200 bg-transparent pl-7 pr-10 text-[16px] text-stone-900 placeholder:text-stone-300 focus:border-stone-900 focus:outline-none transition-colors duration-300"
         />

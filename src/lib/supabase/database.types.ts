@@ -1563,6 +1563,48 @@ export type Database = {
           },
         ]
       }
+      picks: {
+        Row: {
+          created_at: string
+          id: string
+          image_ids: string[]
+          is_active: boolean
+          last_viewed_at: string | null
+          note: string | null
+          slug: string
+          title: string
+          updated_at: string
+          user_id: string
+          view_count: number
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          image_ids: string[]
+          is_active?: boolean
+          last_viewed_at?: string | null
+          note?: string | null
+          slug: string
+          title: string
+          updated_at?: string
+          user_id: string
+          view_count?: number
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          image_ids?: string[]
+          is_active?: boolean
+          last_viewed_at?: string | null
+          note?: string | null
+          slug?: string
+          title?: string
+          updated_at?: string
+          user_id?: string
+          view_count?: number
+        }
+        Relationships: []
+      }
       scout_postcard_links: {
         Row: {
           author_email: string | null
@@ -2498,6 +2540,7 @@ export type Database = {
           zip_bytes: number
         }[]
       }
+      increment_picks_views: { Args: { p_id: string }; Returns: undefined }
       increment_share_views: {
         Args: { p_share_id: string }
         Returns: undefined
@@ -2664,6 +2707,7 @@ export type Database = {
         Args: { p_computed_at: string; p_stats: Json; p_user_id: string }
         Returns: boolean
       }
+      warm_archive_search: { Args: never; Returns: boolean }
     }
     Enums: {
       [_ in never]: never
