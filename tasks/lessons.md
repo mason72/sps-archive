@@ -5184,3 +5184,9 @@ Picks links (TECHNICAL 9f) were built as their own small reader so no gallery co
 - **Saving a list you could only partly show deletes the rest.** Editing a link loaded the photos still shareable and saved them back, so fixing a typo would have dropped the hidden ones for good. Send a list only when the person changed it, and say how many are not showing.
 - **`autoFocus` loses to `showModal()`**, which focuses the first control (Close). Focus the field after opening.
 - **Testing owner screens without touching production:** a small local stand-in for the Supabase address passed real reads through, kept the new table in memory, and refused every other write.
+
+## 227. A search tested only with my own full sentences is untested; try the two words the owner would type (2026-12-22)
+- **What happened:** the picks search went live after tests like "overhead view of people lying down". Mason typed "overhead snow" and "overhead booth snow" and could not find a booth he remembered. The picture model answers described scenes and mishandles keyword lists.
+- **Tried and rejected:** rewording the query ("a photo of ...", the SigLIP template, "a photo booth picture of people, ..."). Over eight searches each version fixed some and broke others.
+- **Rule:** test search with short keyword queries whose right gallery is known beforehand, and print the rank of that gallery. A full page of results with a low top score is a miss that looks like an answer.
+- **Fix:** the written gallery notes are searched beside the pictures (migration 114, `docs/TECHNICAL.md` 9g).

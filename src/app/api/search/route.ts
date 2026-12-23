@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { getAuthUser } from "@/lib/auth/helpers";
 import { embedTexts } from "@/lib/ai-index/embed-text";
 
@@ -11,6 +11,7 @@ import { readAllRows } from "@/lib/supabase/paged";
 import { applyFaceCountRule, faceCountRule } from "@/lib/ai-index/face-count-query";
 import { coverUploadIdsAmong } from "@/lib/sections/gallery-members";
 import { eventFacts } from "@/lib/picks/resolve";
+import { noteWordPatterns, withNoteMatches } from "@/lib/search/gallery-notes";
 
 type SupabaseDB = ReturnType<typeof createServiceClient>;
 
@@ -27,7 +28,7 @@ type SupabaseDB = ReturnType<typeof createServiceClient>;
  *   - person: Face similarity search (requires selfie upload via POST)
  *   - auto: Tries filename first, falls back to semantic
  */
-/** Hard ceiling on results so a caller can't request the whole archive. */
+/** Ceiling on matches so a caller can't request the whole archive (the notes add up to 32). */
 const MAX_SEARCH_LIMIT = 200;
 
 export async function GET(request: NextRequest) {
@@ -295,22 +296,33 @@ async function searchBySemantic(
   // Omit rather than pass null — the RPC arg is `uuid default null::uuid`,
   // so an absent key takes the same all-events path.
   const singleEvent = scopeEventIds.length === 1 ? scopeEventIds[0] : undefined;
+  const vector = JSON.stringify(embeddings[0]);
+  const notesDeadline = new AbortController();
+  const notesSearch = singleEvent
+    ? Promise.resolve([])
+    : searchByGalleryNotes(supabase, userId, query, vector, notesDeadline.signal);
   const { data, error } = await supabase.rpc("search_images_by_embedding", {
-    query_embedding: JSON.stringify(embeddings[0]),
+    query_embedding: vector,
     target_user_id: userId,
     target_event_id: singleEvent,
     match_threshold: SEMANTIC_RPC_THRESHOLD,
     match_count: Math.min(limit * 2, MAX_SEARCH_LIMIT * 2),
   });
-
-  if (error) throw error;
+  if (error) {
+    notesDeadline.abort(PICTURES_FAILED);
+    throw error;
+  }
+  // The pictures are ready: the notes get this much longer and no more.
+  const timer = setTimeout(() => notesDeadline.abort(), NOTES_GRACE_MS);
+  const fromNotes = await notesSearch;
+  clearTimeout(timer);
 
   // Double-uploaded shoots hold duplicate rows for the same file; returning
   // both (identical thumbnails, identical scores) reads as a glitch. Keep the
   // best-scored row per (event, filename).
   const ownedSet = new Set(scopeEventIds);
   const seen = new Set<string>();
-  const scoped = filterSemanticMatches(data || [])
+  const pictures = filterSemanticMatches(data || [])
     .filter((r: { event_id: string; original_filename: string }) => {
       if (!ownedSet.has(r.event_id)) return false;
       const key = `${r.event_id}:${r.original_filename}`;
@@ -319,6 +331,11 @@ async function searchBySemantic(
       return true;
     })
     .slice(0, limit);
+  // The notes' photos lead and are EXTRA: they take no place from a picture
+  // match, and skip the similarity cut because the gallery is the answer.
+  const noted = fromNotes.filter((r) => ownedSet.has(r.event_id));
+  const noteIds = new Set(noted.map((r) => r.id));
+  const scoped = withNoteMatches(noted, pictures);
 
   return Promise.all(
     scoped.map(async (result: { id: string; event_id: string; filename: string; original_filename: string; r2_key: string; similarity: number }) => {
@@ -335,9 +352,51 @@ async function searchBySemantic(
         thumbnailUrl,
         originalUrl,
         score: result.similarity,
+        fromNotes: noteIds.has(result.id),
       };
     })
   );
+}
+
+/** How long a finished picture search waits for the notes. */
+const NOTES_GRACE_MS = 1500;
+/** Why the notes were dropped when search itself failed: that is one problem, reported once. */
+const PICTURES_FAILED = "pictures failed";
+
+/**
+ * Photos from galleries whose written note holds every word of the query. A
+ * second opinion beside the picture search, so a failure or a slow answer costs
+ * only the extra results. It is reported after the response, under its own name:
+ * alerts are limited to one an hour per name, and this must not use up the one
+ * that says search itself is down.
+ */
+async function searchByGalleryNotes(
+  supabase: SupabaseDB,
+  userId: string,
+  query: string,
+  vector: string,
+  signal: AbortSignal
+) {
+  const patterns = noteWordPatterns(query);
+  if (!patterns) return [];
+  try {
+    const { data, error } = await supabase
+      .rpc("search_images_by_gallery_notes", {
+        query_embedding: vector,
+        target_user_id: userId,
+        word_patterns: patterns,
+      })
+      .abortSignal(signal);
+    if (error) throw error;
+    return data ?? [];
+  } catch (err) {
+    if (signal.reason === PICTURES_FAILED) return [];
+    after(async () => {
+      const { reportSystemError } = await import("@/lib/monitoring/report");
+      await reportSystemError("search.notes", err, { timedOut: signal.aborted });
+    });
+    return [];
+  }
 }
 
 /**

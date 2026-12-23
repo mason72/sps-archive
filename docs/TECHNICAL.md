@@ -412,7 +412,7 @@ Email templates, analytics, stats, search, SPS, stacks, Inngest:
 - **`/api/stats` is served from a per-account cache** (2026-11-24, migration 103, `src/lib/dashboard/stats.ts`). Counting live was 31 requests and ~2.5 s for the 1,473-gallery account, and the first thing to 500 when the database was busy; a cached read is ~0.07 s. Fresh (<5 min) rows are served; stale rows are served and recounted in `after()`; a gallery create, duplicate, delete, SPS import, Scout-road or website-gallery creation calls `invalidateDashboardStats`, which stores an EMPTY row so the next read recounts. Photos added by upload or import catch up within the 5-minute window. Two invariants, both found by review: **every `computed_at` comes from the database clock** (`dashboard_stats_clock()`, and `invalidate_dashboard_stats` stamps itself), because `store_dashboard_stats` orders writes by start time and two servers' clocks can differ enough to let a pre-delete recount beat the delete; and **an empty archive stores the empty marker, never skips the write**, since a skipped write leaves an older non-zero row standing forever. A new place that creates or deletes a user's gallery calls `invalidateDashboardStats` after its write succeeds.
 - `GET|POST /api/picks`, `GET|PATCH /api/picks/[id]` — picks links (section 9f)
 - `POST /api/search/warm` — the search page opened: wakes the text model and reads the search index into memory (one read per 10 minutes, migration 113)
-- `GET /api/search` — `q`, `eventId?`, `type?` (auto|semantic|filename|faces). Filename search is the `search_images_by_filename` RPC (migration 106, owner-scoped in the database, literal match; served by the `pg_trgm` GIN indexes of migration 107, so a substring that matches nothing returns in ~0.15 s instead of scanning 1.68 M rows); semantic is `search_images_by_embedding`. Never pass the caller's event list in `.in()` (lesson 219).
+- `GET /api/search` — `q`, `eventId?`, `type?` (auto|semantic|filename|faces). Filename search is the `search_images_by_filename` RPC (migration 106, owner-scoped in the database, literal match; served by the `pg_trgm` GIN indexes of migration 107, so a substring that matches nothing returns in ~0.15 s instead of scanning 1.68 M rows); semantic is `search_images_by_embedding`, plus, without an `eventId`, the galleries whose written note holds every word (section 9g). Never pass the caller's event list in `.in()` (lesson 219).
 - `/api/sps/import`, `/api/sps/enhancements/[eventId]` *(enhancements depend on dormant AI)*
 - `POST /api/stacks/[stackId]/cover` *(dormant AI)*, `/api/inngest` *(dormant)*, `/api/admin/batch-thumbnails`
 
@@ -1245,3 +1245,23 @@ BOOKS_GUEST_SLUG_SECRET=
 | DSC_0012.RAW | null | 12 |
 
 Camera prefixes (IMG, DSC, DSCF, DSCN, etc.) are treated as unnamed. CamelCase names are split. Keywords like "headshot", "portrait", "final" are stripped from name parts.
+
+## 9g. Gallery notes in archive search (built 2026-12-22, migration 114)
+
+The picture model answers a described scene and mishandles keywords: "overhead snow" missed a gallery that is exactly
+that. `gallery_notes` holds one row per gallery: `words` (every word of a looked-at note and the gallery name, folded
+like a query) and `star` (0 to 3). `/api/search` without an `eventId` turns the query into word patterns
+(`src/lib/search/gallery-notes.ts`), and `search_images_by_gallery_notes` returns the closest photos from galleries
+whose note has EVERY word. They lead the results, marked `fromNotes`; the picture matches follow.
+
+- Words match from their start ("snow" finds "snowballs", "chairlift" does not find "chair"); words of up to three letters
+  must match whole ("car" is not "Caroline"), and plurals match singulars. More than 40 matching
+  galleries returns nothing: the word is too common to choose by, and the picture search handles it.
+- At most 8 galleries and 6,000 photos are compared per search, split evenly; a gallery bigger than its share is
+  sampled. The notes' photos are added to the picture matches and never replace one.
+- A finished picture search waits 1.5 s at most for the notes. A failure or timeout is reported after the response as
+  `search.notes`, not `search`: alerts are one an hour per name, and this must not use up the one for a real outage.
+- The notes are written in TDP Books (`docs/work-map/catalog.jsonl`, skill `pull-samples`) and sent here by its
+  `update_map.py publish`. A gallery with no note is found by its pictures only, so publish after adding galleries.
+- It finds the right gallery more surely than the right photo: in a gallery with several sets, the photos shown are
+  the ones nearest the typed words.

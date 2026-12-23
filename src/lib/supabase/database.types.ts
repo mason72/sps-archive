@@ -980,6 +980,35 @@ export type Database = {
         }
         Relationships: []
       }
+      gallery_notes: {
+        Row: {
+          event_id: string
+          star: number
+          updated_at: string
+          words: string
+        }
+        Insert: {
+          event_id: string
+          star?: number
+          updated_at?: string
+          words: string
+        }
+        Update: {
+          event_id?: string
+          star?: number
+          updated_at?: string
+          words?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "gallery_notes_event_id_fkey"
+            columns: ["event_id"]
+            isOneToOne: true
+            referencedRelation: "events"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       images: {
         Row: {
           aesthetic_score: number | null
@@ -2677,6 +2706,24 @@ export type Database = {
           query_embedding: string
           target_event_id?: string
           target_user_id: string
+        }
+        Returns: {
+          event_id: string
+          filename: string
+          id: string
+          original_filename: string
+          r2_key: string
+          similarity: number
+        }[]
+      }
+      search_images_by_gallery_notes: {
+        Args: {
+          max_galleries?: number
+          max_matches?: number
+          max_photos?: number
+          query_embedding: string
+          target_user_id: string
+          word_patterns: string[]
         }
         Returns: {
           event_id: string
