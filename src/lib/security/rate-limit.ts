@@ -43,6 +43,14 @@ export const GUEST_SHARE_WINDOW_SECONDS = 15 * 60;
 export const IMAGE_DOWNLOAD_MAX = 300;
 export const IMAGE_DOWNLOAD_WINDOW_SECONDS = 10 * 60;
 
+/**
+ * Full-screen photos on a picks link: each uncached one is redrawn from the
+ * original. A link holds up to 200, so this is one full look through the
+ * biggest link plus change, per visitor.
+ */
+export const PICKS_PHOTO_MAX = 300;
+export const PICKS_PHOTO_WINDOW_SECONDS = 10 * 60;
+
 export type RateLimitScope =
   | "password"
   | "pin"
@@ -54,6 +62,7 @@ export type RateLimitScope =
   | "guest-list"
   | "guest-share"
   | "image-download"
+  | "picks-photo"
   /**
    * Guest selfie warm-up pings. Deliberately left on the default credential
    * budget (5 per 15 min per IP and gallery): one ping per opened sheet is
@@ -68,6 +77,7 @@ const BUDGETS: Partial<Record<RateLimitScope, { max: number; windowSeconds: numb
   search: { max: SEARCH_ATTEMPT_MAX, windowSeconds: SEARCH_ATTEMPT_WINDOW_SECONDS },
   "guest-share": { max: GUEST_SHARE_MAX, windowSeconds: GUEST_SHARE_WINDOW_SECONDS },
   "image-download": { max: IMAGE_DOWNLOAD_MAX, windowSeconds: IMAGE_DOWNLOAD_WINDOW_SECONDS },
+  "picks-photo": { max: PICKS_PHOTO_MAX, windowSeconds: PICKS_PHOTO_WINDOW_SECONDS },
 };
 
 export function rateLimitBudget(scope: RateLimitScope) {

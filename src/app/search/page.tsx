@@ -1,14 +1,22 @@
 "use client";
 
-import { Suspense, useCallback, useState, useRef } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { Check, Lock, Plus } from "lucide-react";
+import { toast } from "sonner";
 import { SearchBar } from "@/components/search/SearchBar";
 import { useColumnCount } from "@/hooks/useColumnCount";
 import { Nav } from "@/components/layout/Nav";
 import { AppNav } from "@/components/layout/AppNav";
 import { ElephantWalk } from "@/components/brand/ElephantWalk";
 import { Footer } from "@/components/layout/Footer";
+import { PicksTray } from "@/components/picks/PicksTray";
+import { PicksDialog } from "@/components/picks/PicksDialog";
+import { PicksLinks } from "@/components/picks/PicksLinks";
+import { TRAY_MAX, usePicksTray } from "@/components/picks/usePicksTray";
+import type { PickedPhoto, PicksLink } from "@/components/picks/types";
+import { spreadAcrossGalleries } from "@/lib/picks/spread";
 
 interface SearchResult {
   id: string;
@@ -19,11 +27,14 @@ interface SearchResult {
   thumbnailUrl?: string;
   originalUrl?: string;
   score: number;
+  eventName: string;
+  /** From a password-protected gallery: shown to the owner, never shareable. */
+  locked: boolean;
 }
 
 /**
- * Global search page — searches across ALL events in the archive.
- * Editorial design: minimal chrome, serif headings, generous space.
+ * Global search page — searches across ALL events in the archive, and gathers
+ * photos from any of them into one shareable link (src/lib/picks).
  * Accepts ?q= to seed a search (cross-links from the dashboard).
  * useSearchParams requires the Suspense boundary (Next 15).
  */
@@ -38,40 +49,122 @@ export default function GlobalSearchPage() {
 function GlobalSearchInner() {
   const seedQuery = useSearchParams().get("q") ?? "";
   const [results, setResults] = useState<SearchResult[]>([]);
-  const [searchType, setSearchType] = useState<string>("");
+  const [resultType, setResultType] = useState<string>("");
   const [hasSearched, setHasSearched] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [failed, setFailed] = useState(false);
+  // Off: filename matches win, as always. On: go by the pictures only.
+  const [byLook, setByLook] = useState(false);
   const columnCount = useColumnCount();
+
+  const tray = usePicksTray();
+  const [naming, setNaming] = useState(false);
+  const [links, setLinks] = useState<PicksLink[]>([]);
+  const [linksFailed, setLinksFailed] = useState(false);
 
   // Stable identities: these are effect dependencies inside SearchBar, so
   // fresh closures per render would re-trigger its search effect in a loop.
   const handleResults = useCallback((r: unknown[], type: string) => {
-    setResults(r as SearchResult[]);
-    setSearchType(type);
+    const found = r as SearchResult[];
+    setResults(type === "semantic" ? spreadAcrossGalleries(found) : found);
+    setResultType(type);
     setHasSearched(true);
+    setFailed(false);
   }, []);
   const handleClear = useCallback(() => {
     setResults([]);
     setHasSearched(false);
+    setFailed(false);
+    setByLook(false);
+  }, []);
+  const handleError = useCallback(() => {
+    setResults([]);
+    setFailed(true);
   }, []);
 
+  const loadLinks = useCallback(async () => {
+    const res = await fetch("/api/picks").catch(() => null);
+    setLinksFailed(!res?.ok);
+    if (res?.ok) setLinks((await res.json()).picks);
+  }, []);
+
+  // Once per visit: wake the search while the first words are being typed.
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (openedRef.current) return;
+    openedRef.current = true;
+    // Not when a search is already on its way (?q=): that search does the
+    // waking, and two at once start a second, cold copy of the model.
+    if (!seedQuery) void fetch("/api/search/warm", { method: "POST" }).catch(() => {});
+    void loadLinks();
+  }, [loadLinks, seedQuery]);
+
+  const pick = (r: SearchResult) => {
+    if (r.locked) {
+      toast("That gallery has a password, so its photos can't go on a shared link", { position: "top-center" });
+      return;
+    }
+    const isPicked = tray.photos.some((p) => p.id === r.id);
+    if (!isPicked && tray.photos.length >= TRAY_MAX) {
+      toast(`A link holds up to ${TRAY_MAX} photos`, { position: "top-center" });
+      return;
+    }
+    tray.toggle({ id: r.id, thumbnailUrl: r.thumbnailUrl ?? "", eventName: r.eventName });
+  };
+
+  const clearTray = () => {
+    const before = { photos: tray.photos, editing: tray.editing };
+    tray.clear();
+    if (before.photos.length) {
+      toast(before.editing ? "Changes dropped" : "Tray cleared", {
+        // The tray and its Save button own the bottom of the page.
+        position: "top-center",
+        action: { label: "Undo", onClick: () => tray.restore(before) },
+      });
+    }
+  };
+
+  const editLink = async (link: PicksLink) => {
+    const res = await fetch(`/api/picks/${link.id}`).catch(() => null);
+    if (!res?.ok) {
+      toast.error("Couldn't open that link. Try again.");
+      return;
+    }
+    const data = await res.json();
+    const before = { photos: tray.photos, editing: tray.editing };
+    tray.restore({
+      photos: data.photos,
+      editing: {
+        id: data.id,
+        title: data.title,
+        note: data.note ?? "",
+        savedIds: (data.photos as PickedPhoto[]).map((p) => p.id),
+        hidden: data.hidden,
+      },
+    });
+    if (before.photos.length) {
+      toast("Your tray now holds that link's photos", {
+        // The tray and its Save button own the bottom of the page.
+        position: "top-center",
+        action: { label: "Undo", onClick: () => tray.restore(before) },
+      });
+    }
+  };
+
+  const pickedIds = new Set(tray.photos.map((p) => p.id));
+  const trayOpen = tray.photos.length > 0 || !!tray.editing;
+
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className={`min-h-screen flex flex-col ${trayOpen ? "pb-60 md:pb-32" : ""}`}>
       <Nav>
         <AppNav current="search" />
       </Nav>
 
-      <main className="px-8 md:px-16 pt-16 pb-24">
+      <main className="px-4 sm:px-8 md:px-16 pt-16 pb-24">
         <div className="max-w-4xl">
-          <p
-            className="label-caps mb-4 reveal"
-            style={{ animationDelay: "0.1s" }}
-          >
-            Find anything
-          </p>
           <h1
-            className="font-editorial text-[clamp(36px,5vw,56px)] leading-[0.95] text-stone-900 mb-8 reveal"
-            style={{ animationDelay: "0.15s" }}
+            className="font-editorial text-[clamp(36px,5vw,56px)] leading-[1.05] text-stone-900 mb-6 reveal"
+            style={{ animationDelay: "0.1s" }}
           >
             Search your{" "}
             <span className="italic text-accent font-serif font-normal">
@@ -80,19 +173,23 @@ function GlobalSearchInner() {
             archive
           </h1>
           <p
-            className="text-stone-400 text-[15px] max-w-md leading-[1.8] mb-12 reveal"
-            style={{ animationDelay: "0.2s" }}
+            className="text-stone-500 text-[15px] max-w-lg leading-[1.7] mb-10 reveal"
+            style={{ animationDelay: "0.15s" }}
           >
-            By description, filename, or visual similarity. Every image, every event — instantly searchable.
+            Describe a photo or type a filename. Tap the ones you like, from as many
+            searches as you want, and share them as one link.
           </p>
 
-          <div className="reveal" style={{ animationDelay: "0.25s" }}>
+          <div className="reveal" style={{ animationDelay: "0.2s" }}>
             <SearchBar
               onResults={handleResults}
               onClear={handleClear}
               onSearchingChange={setSearching}
+              onError={handleError}
+              searchType={byLook ? "semantic" : "auto"}
+              limit={100}
               initialQuery={seedQuery}
-              placeholder='Try "people laughing", "signage", or a filename…'
+              placeholder='Try "people in the snow", "overhead view", or a filename…'
             />
           </div>
         </div>
@@ -110,28 +207,57 @@ function GlobalSearchInner() {
             />
           )}
 
-          {hasSearched && !searching && results.length === 0 && (
+          {/* A failed search must never read as "you have no such photos". */}
+          {failed && !searching && (
+            <p role="alert" className="py-16 text-center text-[15px] text-stone-600">
+              That search didn&rsquo;t finish. Press Enter in the search box to try again.
+            </p>
+          )}
+
+          {hasSearched && !searching && !failed && results.length === 0 && (
             <div className="text-center py-16">
               <p className="caption-italic">
                 No images found. Try a different search term.
               </p>
+              {byLook && (
+                <button
+                  type="button"
+                  onClick={() => setByLook(false)}
+                  className="mt-3 py-2 text-[14px] text-stone-900 underline underline-offset-4"
+                >
+                  Match filenames too
+                </button>
+              )}
             </div>
           )}
 
           {results.length > 0 && (
             <div>
-              <div className="editorial-divider mb-8">
-                <span className="label-caps shrink-0">
-                  {results.length}{" "}
-                  {searchType === "semantic" ? "visual matches" : "filename matches"}
-                </span>
+              <div className="mb-6 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 border-b border-stone-200 pb-3">
+                <p className="text-[14px] text-stone-600">
+                  {resultType === "semantic" ? "Best matches, a few from each gallery first" : "Filenames that match"}
+                </p>
+                {(resultType === "filename" || byLook) && (
+                  <button
+                    type="button"
+                    onClick={() => setByLook((v) => !v)}
+                    className="py-1 text-[14px] text-stone-900 underline underline-offset-4 hover:text-accent-hover"
+                  >
+                    {byLook ? "Match filenames too" : "Search the pictures instead"}
+                  </button>
+                )}
               </div>
 
-              <div className="flex gap-1.5">
+              <div className={`flex gap-1.5 transition-opacity duration-300 ${searching ? "opacity-40" : ""}`}>
                 {distributeToColumns(results, columnCount).map((col, colIdx) => (
-                  <div key={colIdx} className="flex-1 flex flex-col gap-1.5">
+                  <div key={colIdx} className="min-w-0 flex-1 flex flex-col gap-1.5">
                     {col.map((result) => (
-                      <SearchResultCard key={result.id} result={result} />
+                      <SearchResultCard
+                        key={result.id}
+                        result={result}
+                        picked={pickedIds.has(result.id)}
+                        onPick={pick}
+                      />
                     ))}
                   </div>
                 ))}
@@ -139,7 +265,38 @@ function GlobalSearchInner() {
             </div>
           )}
         </div>
+
+        {!hasSearched && !searching && !failed && (
+          <PicksLinks
+            links={links}
+            failed={linksFailed}
+            onRetry={() => void loadLinks()}
+            onEdit={editLink}
+            onChanged={(link) => setLinks((all) => all.map((l) => (l.id === link.id ? link : l)))}
+          />
+        )}
       </main>
+
+      <PicksTray
+        photos={tray.photos}
+        editingTitle={tray.editing?.title ?? null}
+        onRemove={(id) => tray.remove([id])}
+        onReorder={tray.reorder}
+        onClear={clearTray}
+        onDone={() => setNaming(true)}
+      />
+      {naming && (
+        <PicksDialog
+          photos={tray.photos}
+          editing={tray.editing}
+          onUnavailable={tray.remove}
+          onSaved={() => void loadLinks()}
+          onClose={(saved) => {
+            setNaming(false);
+            if (saved) tray.clear();
+          }}
+        />
+      )}
 
       <Footer />
     </div>
@@ -153,40 +310,80 @@ function distributeToColumns<T>(items: T[], colCount: number): T[][] {
   return columns;
 }
 
-/** Single search result card with thumbnail */
-function SearchResultCard({ result }: { result: SearchResult }) {
+/**
+ * One result. The photo is the pick button (works the same by tap, click and
+ * keyboard); the gallery's name under it is the way to the gallery.
+ */
+function SearchResultCard({
+  result,
+  picked,
+  onPick,
+}: {
+  result: SearchResult;
+  picked: boolean;
+  onPick: (r: SearchResult) => void;
+}) {
   const [loaded, setLoaded] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
+  const name = result.parsedName || result.filename || "";
+  const from = result.eventName || "your archive";
 
   return (
-    <Link
-      href={`/events/${result.eventId}`}
-      className="group relative block w-full overflow-hidden bg-stone-100 photo-lift"
-    >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        ref={imgRef}
-        src={result.thumbnailUrl || result.originalUrl || ""}
-        alt={result.parsedName || result.filename || ""}
-        className={`w-full h-auto object-cover transition-all duration-500 group-hover:scale-[1.03] ${
-          loaded ? "opacity-100" : "opacity-0"
-        }`}
-        loading="lazy"
-        onLoad={() => setLoaded(true)}
-        onError={() => {
-          if (imgRef.current && result.originalUrl && imgRef.current.src !== result.originalUrl) {
-            imgRef.current.src = result.originalUrl;
-          }
-        }}
-      />
-      {!loaded && <div className="aspect-square" />}
-
-      {/* Hover overlay with filename */}
-      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-3 pt-8 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-        <p className="text-[11px] text-white/90 truncate">
-          {result.parsedName || result.filename}
-        </p>
-      </div>
-    </Link>
+    <div>
+      <button
+        type="button"
+        onClick={() => onPick(result)}
+        aria-disabled={result.locked}
+        aria-pressed={picked}
+        aria-label={
+          result.locked
+            ? `Photo from ${from}. Its gallery has a password, so it can't be shared here.`
+            : `${picked ? "Remove" : "Pick"} photo from ${from}`
+        }
+        title={result.locked ? "This gallery has a password, so its photos can't go on a shared link" : name}
+        className={`group relative block w-full overflow-hidden bg-stone-100 ${
+          picked ? "ring-[3px] ring-accent" : ""
+        } ${result.locked ? "cursor-not-allowed" : ""}`}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          ref={imgRef}
+          src={result.thumbnailUrl || result.originalUrl || ""}
+          alt={name}
+          className={`w-full h-auto object-cover transition-opacity duration-500 ${
+            loaded ? (result.locked ? "opacity-50" : "opacity-100") : "opacity-0"
+          }`}
+          loading="lazy"
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            if (imgRef.current && result.originalUrl && imgRef.current.src !== result.originalUrl) {
+              imgRef.current.src = result.originalUrl;
+            }
+          }}
+        />
+        {!loaded && <span className="block aspect-square" />}
+        <span
+          aria-hidden
+          className={`absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full transition-colors duration-200 ${
+            picked ? "bg-accent text-white" : "bg-stone-950/45 text-white group-hover:bg-stone-950/75"
+          }`}
+        >
+          {result.locked ? (
+            <Lock className="h-3.5 w-3.5" />
+          ) : picked ? (
+            <Check className="h-4 w-4" strokeWidth={2.5} />
+          ) : (
+            <Plus className="h-4 w-4" />
+          )}
+        </span>
+      </button>
+      <Link
+        href={`/events/${result.eventId}`}
+        title={`Open ${from}`}
+        className="block truncate py-1.5 text-[12px] text-stone-500 underline-offset-4 hover:text-stone-900 hover:underline"
+      >
+        {result.eventName || "Open gallery"}
+      </Link>
+    </div>
   );
 }

@@ -31,13 +31,21 @@ Endpoints:
 Deploy: ~/.venvs/modal-cli/bin/modal deploy modal/ai_pipeline.py
 """
 
+import threading
+
 import modal
 
 app = modal.App("sps-archive-ai")
 
+# embed_text's model, loaded by the first query in each container.
+_text_model = None
+_tokenizer = None
+_text_lock = threading.Lock()
+
 SIGLIP2_MODEL = "google/siglip2-so400m-patch16-384"
 EMBED_DIM = 1152
 MAX_BATCH = 100
+TEXT_CPUS = 2
 
 gpu_image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -309,11 +317,17 @@ class AIIndexer:
 
 @app.function(
     image=text_image,
+    # Two cores, not Modal's default eighth of one: a one-phrase query took
+    # ~1.6 s on the default (2026-12-22). Billed only while the container is up.
+    cpu=TEXT_CPUS,
     memory=6144,
     timeout=60,
     scaledown_window=300,
     secrets=[modal.Secret.from_name("video-pipeline")],
 )
+# Queries share a warm container. One at a time, a second query (or the search
+# page's own wake-up call) started another container and waited ~16 s for it.
+@modal.concurrent(max_inputs=8)
 @modal.fastapi_endpoint(method="POST")
 def embed_text(payload: dict) -> dict:
     """Text tower only, on CPU — search queries never wait on a GPU."""
@@ -327,13 +341,16 @@ def embed_text(payload: dict) -> dict:
     if not texts or len(texts) > 64:
         raise HTTPException(status_code=400, detail="1-64 texts per call")
 
-    try:
-        _text_model
-    except NameError:
-        from transformers import AutoTokenizer, SiglipTextModel
+    # Two first queries can arrive together; the model must load once.
+    with _text_lock:
+        if _text_model is None:
+            from transformers import AutoTokenizer, SiglipTextModel
 
-        _text_model = SiglipTextModel.from_pretrained(SIGLIP2_MODEL).eval()
-        _tokenizer = AutoTokenizer.from_pretrained(SIGLIP2_MODEL)
+            # Torch sizes its pool to the HOST's cores, which this container
+            # cannot use; the extra threads only take turns.
+            torch.set_num_threads(TEXT_CPUS)
+            _tokenizer = AutoTokenizer.from_pretrained(SIGLIP2_MODEL)
+            _text_model = SiglipTextModel.from_pretrained(SIGLIP2_MODEL).eval()
 
     inputs = _tokenizer(
         texts, padding="max_length", max_length=64, truncation=True, return_tensors="pt"

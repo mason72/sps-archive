@@ -410,6 +410,8 @@ Email templates, analytics, stats, search, SPS, stacks, Inngest:
 - `/api/emails/send`, `/api/emails/templates`, `/api/templates` (sending and delivery status: section 9e)
 - `/api/analytics/overview`, `/api/analytics/engagement`, `/api/stats`
 - **`/api/stats` is served from a per-account cache** (2026-11-24, migration 103, `src/lib/dashboard/stats.ts`). Counting live was 31 requests and ~2.5 s for the 1,473-gallery account, and the first thing to 500 when the database was busy; a cached read is ~0.07 s. Fresh (<5 min) rows are served; stale rows are served and recounted in `after()`; a gallery create, duplicate, delete, SPS import, Scout-road or website-gallery creation calls `invalidateDashboardStats`, which stores an EMPTY row so the next read recounts. Photos added by upload or import catch up within the 5-minute window. Two invariants, both found by review: **every `computed_at` comes from the database clock** (`dashboard_stats_clock()`, and `invalidate_dashboard_stats` stamps itself), because `store_dashboard_stats` orders writes by start time and two servers' clocks can differ enough to let a pre-delete recount beat the delete; and **an empty archive stores the empty marker, never skips the write**, since a skipped write leaves an older non-zero row standing forever. A new place that creates or deletes a user's gallery calls `invalidateDashboardStats` after its write succeeds.
+- `GET|POST /api/picks`, `GET|PATCH /api/picks/[id]` — picks links (section 9f)
+- `POST /api/search/warm` — the search page opened: wakes the text model and reads the search index into memory (one read per 10 minutes, migration 113)
 - `GET /api/search` — `q`, `eventId?`, `type?` (auto|semantic|filename|faces). Filename search is the `search_images_by_filename` RPC (migration 106, owner-scoped in the database, literal match; served by the `pg_trgm` GIN indexes of migration 107, so a substring that matches nothing returns in ~0.15 s instead of scanning 1.68 M rows); semantic is `search_images_by_embedding`. Never pass the caller's event list in `.in()` (lesson 219).
 - `/api/sps/import`, `/api/sps/enhancements/[eventId]` *(enhancements depend on dormant AI)*
 - `POST /api/stacks/[stackId]/cover` *(dormant AI)*, `/api/inngest` *(dormant)*, `/api/admin/batch-thumbnails`
@@ -1149,6 +1151,29 @@ opens are not tracked; a "did you mean" fix for a bounced address is not built. 
 `ActivitiesPanel` is unused (never mounted) and still reads the unchanged `recipients` field.
 
 ---
+
+## 9f. Picks: one link to photos from any gallery (built 2026-12-22, migration 113)
+
+An owner picks photos on `/search` (tray: `src/components/picks/`) and shares them as `/picks/<slug>`.
+
+- **Its own table, `picks`, not a share type.** A share belongs to one event and every guest route reads the
+  event through it. Nothing in the gallery or share code changed.
+- **`src/lib/picks/resolve.ts` is the only answer to "may this photo be shown".** Theirs, has a thumbnail, not
+  a cover upload, and not from a gallery with a password in EITHER place (event settings, or a live full
+  share). Asked when a link is saved and again on every view, so locking a gallery pulls its photos from links
+  already sent. A failed read throws; it never means "not locked".
+- **The page says nothing about where a photo came from.** `PublicPicks` (`public.ts`) is the whole of what
+  a visitor gets. Photos are named by `photoRef` (a hash salted with the link's id) and their bytes come
+  through `/picks/<slug>/photo/<ref>?s=md|lg|xl`: a signed storage URL would carry the filename, which names
+  guests and clients. Full screen is a 2,000 px redraw with metadata dropped. The original is never served.
+- **The guest rules apply.** A gallery with a live overlay gives its branded copies (`overlayServeFor`) and holds
+  back photos without one; a gallery with a per-photo download PIN stops at 800 px. Crew BTS photos may be
+  picked: a person chose them one by one.
+- `/picks/` is public in `src/proxy.ts`; `/api/picks` needs the session. Turning a link off reaches a new
+  visitor's page at once; photo addresses follow within a minute at the CDN and five in a browser that already
+  has them (`response.ts`). Photo addresses answer only `?s=md|lg|xl`, and full screen is rate limited
+  (`picks-photo`), because each uncached one is redrawn from the original.
+- Deploy order: migration 113 first. Without it `/search` still searches, but every open records two errors.
 
 ## 10. Design System
 
