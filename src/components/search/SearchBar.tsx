@@ -17,7 +17,7 @@ interface SearchBarProps {
   /** Optional: scope search to a specific event */
   eventId?: string;
   /** Callback when results are returned */
-  onResults?: (results: SearchResult[], type: string) => void;
+  onResults?: (results: SearchResult[], type: string, more: { query: string; galleriesMatch: boolean }) => void;
   /** Callback when search is cleared */
   onClear?: () => void;
   /** Fires whenever a request starts or finishes, so the page can show a wait. */
@@ -118,7 +118,7 @@ export function SearchBar({
 
         const data = await response.json();
         if (mine.signal.aborted) return;
-        onResults?.(data.results, data.type);
+        onResults?.(data.results, data.type, { query: searchQuery, galleriesMatch: !!data.galleriesMatch });
       } catch (error) {
         if (mine.signal.aborted) return;
         console.error("Search error:", error);
