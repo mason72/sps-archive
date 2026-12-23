@@ -70,7 +70,7 @@ vi.mock("@/lib/r2/client", async (actual) => ({
 }));
 
 import { MAX_PICKS, eventFacts, loadPickPhotos, parsePicksInput, photoRef } from "./resolve";
-import { spreadAcrossGalleries } from "./spread";
+import { notIn, spreadAcrossGalleries } from "./spread";
 import { GET as photoRoute } from "@/app/picks/[slug]/photo/[ref]/route";
 import { GET as logoRoute } from "@/app/picks/[slug]/logo/route";
 import { GET as listRoute, POST as createRoute } from "@/app/api/picks/route";
@@ -368,5 +368,13 @@ describe("the owner's routes", () => {
   it("give a kept tray back without photos this account can't share", async () => {
     const res = await (await trayRoute(send({ imageIds: [LOCK, F, A] }))).json();
     expect(res.photos.map((p: { id: string }) => p.id)).toEqual([A]);
+  });
+});
+
+describe("notIn", () => {
+  it("leaves out a photo the other list shows, even under another id", () => {
+    const r = (id: string, eventId: string, filename: string) => ({ id, eventId, filename });
+    const out = notIn([r("1", "e1", "a.jpg")], [r("2", "e1", "a.jpg"), r("3", "e2", "a.jpg"), r("4", "e1", "b.jpg")]);
+    expect(out.map((x) => x.id)).toEqual(["3", "4"]);
   });
 });

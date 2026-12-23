@@ -17,13 +17,17 @@ const FILLER: ReadonlySet<string> = new Set([
  * and "chairlift" does not find "chair"); a number or a word of up to three
  * letters must be the whole word ("car" is not "Caroline"). Plurals and singulars find each other. The words hold
  * only letters and digits, so none can carry regex syntax. Null: nothing to look for.
+ *
+ * `wholeWords` is for a query that filenames match too, which may be a guest's
+ * name: "Chris" must not bring up every Christmas party.
  */
-export function noteWordPatterns(query: string): string[] | null {
+export function noteWordPatterns(query: string, { wholeWords = false } = {}): string[] | null {
   const words = significantQueryTokens(query).filter((w) => !FILLER.has(w));
   // Past this it is a described scene, and no note holds every word of one.
   if (words.length === 0 || words.length > NAME_SEARCH_MAX_WORDS) return null;
   return words.map((w) => {
     if (/^\p{N}+$/u.test(w)) return ` ${w} `;
+    if (wholeWords) return ` (${wordForms(w).join("|")})s? `;
     // A form of up to three letters ends in a space: the note's word ends there.
     return ` (${wordForms(w).map((f) => (f.length <= 3 ? `${f} ` : f)).join("|")})`;
   });
@@ -40,8 +44,9 @@ function wordForms(w: string): string[] {
     forms.push(w.slice(0, -1));
     if (/(ch|sh|x|ss|zz)es$/.test(w)) forms.push(w.slice(0, -2));
     if (w.endsWith("ies")) forms.push(`${w.slice(0, -3)}y`);
-  } else if (!w.endsWith("s")) {
+  } else if (!w.endsWith("s") || w.endsWith("ss")) {
     if (w.length <= 3) forms.push(`${w}s`);
+    if (/(ch|sh|x|ss|zz)$/.test(w)) forms.push(`${w}es`);
     if (/[^aeiou]y$/.test(w)) forms.push(`${w.slice(0, -1)}ies`);
   }
   return forms;

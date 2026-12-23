@@ -16,7 +16,7 @@ import { noteWordPatterns, withNoteMatches } from "@/lib/search/gallery-notes";
 type SupabaseDB = ReturnType<typeof createServiceClient>;
 
 /**
- * GET /api/search?q=<query>&eventId=<optional>&type=<semantic|filename|faces|person>
+ * GET /api/search?q=<query>&eventId=<optional>&type=<auto|semantic|filename|notes|faces|person>
  *
  * Unified search across the archive.
  *
@@ -25,6 +25,8 @@ type SupabaseDB = ReturnType<typeof createServiceClient>;
  *     e.g., "first dance", "people laughing", "food"
  *   - filename: Direct filename/parsed name search
  *     e.g., "Smith", "IMG_4532"
+ *   - notes: Photos from galleries whose written note holds every word typed.
+ *     The page asks for it when a filename answer says `galleriesMatch`
  *   - person: Face similarity search (requires selfie upload via POST)
  *   - auto: Tries filename first, falls back to semantic
  */
@@ -103,6 +105,11 @@ export async function GET(request: NextRequest) {
       // which is the slowest case (a full scan, ~4 s at 1.68 M photos) and
       // the first to reach the statement timeout as the archive grows.
       let filenameResults: Awaited<ReturnType<typeof searchByFilename>> = [];
+      // Asked alongside, so a guest's name is as quick to look up as ever.
+      const notes =
+        searchType === "auto" && !requestedEventId && canSearchPictures(query)
+          ? galleryNotesFit(supabase, user!.id, query)
+          : null;
       try {
         filenameResults = await galleryOnly(
           supabase,
@@ -115,21 +122,33 @@ export async function GET(request: NextRequest) {
       }
 
       if (filenameResults.length > 0 || searchType === "filename") {
+        const fit = filenameResults.length > 0 && notes ? await notes : null;
+        if (fit?.error) reportNotesLater(fit.error, { step: "fit" });
         return NextResponse.json({
           type: "filename",
           results: requestedEventId
             ? filenameResults
             : await withGallery(supabase, user!.id, filenameResults),
           count: filenameResults.length,
+          // "overhead booth" is in one job's filenames and in eight galleries'
+          // notes. Finding those photos needs the text model, which can be
+          // asleep for 15 s, so the page shows these and asks for them next.
+          galleriesMatch: fit?.few ?? false,
         });
       }
     }
 
+    if (searchType === "notes") {
+      const found = canSearchPictures(query) && !requestedEventId
+        ? await searchNotesAlone(supabase, user!.id, query, scopeEventIds)
+        : [];
+      if (!found) return NextResponse.json({ error: "Gallery search failed" }, { status: 503 });
+      const results = await withGallery(supabase, user!.id, found);
+      return NextResponse.json({ type: "notes", results, count: results.length });
+    }
+
     if (searchType === "semantic" || searchType === "auto") {
-      // Semantic search requires the Modal embed_text endpoint — skip if
-      // unset. Also skip 1-2 character queries: they're keystrokes, not
-      // descriptions, and each one would otherwise cost an embed call.
-      if (!process.env.MODAL_AI_EMBED_TEXT_URL || query.trim().length < 3) {
+      if (!canSearchPictures(query)) {
         return NextResponse.json({
           type: "filename",
           results: [],
@@ -335,33 +354,118 @@ async function searchBySemantic(
   // match, and skip the similarity cut because the gallery is the answer.
   const noted = fromNotes.filter((r) => ownedSet.has(r.event_id));
   const noteIds = new Set(noted.map((r) => r.id));
-  const scoped = withNoteMatches(noted, pictures);
+  return toResults(withNoteMatches(noted, pictures), noteIds);
+}
 
+/** Database rows as the search page reads them, with links to the photos. */
+function toResults(
+  rows: { id: string; event_id: string; original_filename: string; r2_key: string; similarity: number }[],
+  noteIds: ReadonlySet<string>
+) {
   return Promise.all(
-    scoped.map(async (result: { id: string; event_id: string; filename: string; original_filename: string; r2_key: string; similarity: number }) => {
-      const thumbKey = getThumbnailKey(result.r2_key);
+    rows.map(async (row) => {
       const [thumbnailUrl, originalUrl] = await Promise.all([
-        getPresignedDownloadUrl(thumbKey, 14400),
-        getPresignedDownloadUrl(result.r2_key, 14400),
+        getPresignedDownloadUrl(getThumbnailKey(row.r2_key), 14400),
+        getPresignedDownloadUrl(row.r2_key, 14400),
       ]);
       return {
-        id: result.id,
-        eventId: result.event_id,
-        filename: result.original_filename,
-        r2Key: result.r2_key,
+        id: row.id,
+        eventId: row.event_id,
+        filename: row.original_filename,
+        r2Key: row.r2_key,
         thumbnailUrl,
         originalUrl,
-        score: result.similarity,
-        fromNotes: noteIds.has(result.id),
+        score: row.similarity,
+        fromNotes: noteIds.has(row.id),
       };
     })
   );
+}
+
+/**
+ * Picture search needs the text model's address. One or two characters are
+ * keystrokes, not descriptions, and each would otherwise cost a model call.
+ */
+function canSearchPictures(query: string): boolean {
+  return Boolean(process.env.MODAL_AI_EMBED_TEXT_URL) && query.trim().length >= 3;
 }
 
 /** How long a finished picture search waits for the notes. */
 const NOTES_GRACE_MS = 1500;
 /** Why the notes were dropped when search itself failed: that is one problem, reported once. */
 const PICTURES_FAILED = "pictures failed";
+
+/** More galleries than this and the word says nothing about which one. */
+const NOTES_MAX_MATCHES = 40;
+/** The check is one small table; ready filenames wait no longer than this for it. */
+const NOTES_FIT_MS = 1500;
+
+/** Do a few galleries' notes hold every word? No model needed. Never throws. */
+async function galleryNotesFit(
+  supabase: SupabaseDB,
+  userId: string,
+  query: string
+): Promise<{ few: boolean; error?: unknown }> {
+  const patterns = noteWordPatterns(query, { wholeWords: true });
+  if (!patterns) return { few: false };
+  try {
+    let q = supabase
+      .from("gallery_notes")
+      .select("event_id, events!inner(user_id)")
+      .eq("events.user_id", userId)
+      .limit(NOTES_MAX_MATCHES + 1)
+      .abortSignal(AbortSignal.timeout(NOTES_FIT_MS));
+    for (const p of patterns) q = q.filter("words", "match", p);
+    const { data, error } = await q;
+    if (error) throw error;
+    return { few: data.length > 0 && data.length <= NOTES_MAX_MATCHES };
+  } catch (error) {
+    return { few: false, error };
+  }
+}
+
+/** The gallery matches beside filename matches. Null when it failed, so the page can say so. */
+async function searchNotesAlone(supabase: SupabaseDB, userId: string, query: string, scopeEventIds: string[]) {
+  const patterns = noteWordPatterns(query, { wholeWords: true });
+  if (!patterns) return [];
+  try {
+    const [embedding] = await embedTexts([query], { userId, eventId: null, purpose: "archive_search" });
+    const rows = await galleryNotesRows(supabase, userId, patterns, JSON.stringify(embedding), AbortSignal.timeout(10_000));
+    const owned = new Set(scopeEventIds);
+    const mine = rows.filter((r) => owned.has(r.event_id));
+    return await toResults(mine, new Set(mine.map((r) => r.id)));
+  } catch (err) {
+    reportNotesLater(err, { step: "alone" });
+    return null;
+  }
+}
+
+async function galleryNotesRows(
+  supabase: SupabaseDB,
+  userId: string,
+  patterns: string[],
+  vector: string,
+  signal: AbortSignal
+) {
+  const { data, error } = await supabase
+    .rpc("search_images_by_gallery_notes", {
+      query_embedding: vector,
+      target_user_id: userId,
+      word_patterns: patterns,
+      max_matches: NOTES_MAX_MATCHES,
+    })
+    .abortSignal(signal);
+  if (error) throw error;
+  return data ?? [];
+}
+
+/** Reported after the response, and under its own name (see searchByGalleryNotes). */
+function reportNotesLater(err: unknown, detail: Record<string, unknown>) {
+  after(async () => {
+    const { reportSystemError } = await import("@/lib/monitoring/report");
+    await reportSystemError("search.notes", err, detail);
+  });
+}
 
 /**
  * Photos from galleries whose written note holds every word of the query. A
@@ -380,21 +484,10 @@ async function searchByGalleryNotes(
   const patterns = noteWordPatterns(query);
   if (!patterns) return [];
   try {
-    const { data, error } = await supabase
-      .rpc("search_images_by_gallery_notes", {
-        query_embedding: vector,
-        target_user_id: userId,
-        word_patterns: patterns,
-      })
-      .abortSignal(signal);
-    if (error) throw error;
-    return data ?? [];
+    return await galleryNotesRows(supabase, userId, patterns, vector, signal);
   } catch (err) {
     if (signal.reason === PICTURES_FAILED) return [];
-    after(async () => {
-      const { reportSystemError } = await import("@/lib/monitoring/report");
-      await reportSystemError("search.notes", err, { timedOut: signal.aborted });
-    });
+    reportNotesLater(err, { timedOut: signal.aborted });
     return [];
   }
 }

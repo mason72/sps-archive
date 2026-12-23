@@ -16,7 +16,7 @@ import { PicksDialog } from "@/components/picks/PicksDialog";
 import { PicksLinks } from "@/components/picks/PicksLinks";
 import { TRAY_MAX, usePicksTray } from "@/components/picks/usePicksTray";
 import type { PickedPhoto, PicksLink } from "@/components/picks/types";
-import { spreadAcrossGalleries } from "@/lib/picks/spread";
+import { notIn, spreadAcrossGalleries } from "@/lib/picks/spread";
 
 interface SearchResult {
   id: string;
@@ -50,12 +50,20 @@ export default function GlobalSearchPage() {
 
 function GlobalSearchInner() {
   const seedQuery = useSearchParams().get("q") ?? "";
-  const [results, setResults] = useState<SearchResult[]>([]);
+  /** Photos from galleries whose notes hold every word, shown first. */
+  const [lead, setLead] = useState<SearchResult[]>([]);
+  /** Everything else: the filenames that match, or the photos that look close. */
+  const [rest, setRest] = useState<SearchResult[]>([]);
+  /** Galleries match too, and their photos are on the way (or did not arrive). */
+  const [pending, setPending] = useState<{ query: string; failed: boolean } | null>(null);
+  /** Goes up with every answer on screen, so a late gallery reply knows it is late. */
+  const answerRef = useRef(0);
   const [resultType, setResultType] = useState<string>("");
+  const [allGalleries, setAllGalleries] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [searching, setSearching] = useState(false);
   const [failed, setFailed] = useState(false);
-  // Off: filename matches win, as always. On: go by the pictures only.
+  // Off: filename matches count too. On: go by the pictures only.
   const [byLook, setByLook] = useState(false);
   const columnCount = useColumnCount();
 
@@ -66,26 +74,59 @@ function GlobalSearchInner() {
 
   // Stable identities: these are effect dependencies inside SearchBar, so
   // fresh closures per render would re-trigger its search effect in a loop.
-  const handleResults = useCallback((r: unknown[], type: string) => {
+  const handleResults = useCallback((r: unknown[], type: string, more: { query: string; galleriesMatch: boolean }) => {
+    answerRef.current++;
     const found = r as SearchResult[];
-    // Galleries whose notes hold every word lead, already a few from each.
-    const lead = found.filter((x) => x.fromNotes);
-    const rest = found.filter((x) => !x.fromNotes);
-    setResults(type === "semantic" ? [...lead, ...spreadAcrossGalleries(rest)] : found);
+    const others = found.filter((x) => !x.fromNotes);
+    setRest(type === "semantic" ? spreadAcrossGalleries(others) : others);
+    setLead(oneFromEachFirst(found.filter((x) => x.fromNotes)));
+    setPending(more.galleriesMatch ? { query: more.query, failed: false } : null);
     setResultType(type);
+    setAllGalleries(false);
     setHasSearched(true);
     setFailed(false);
   }, []);
   const handleClear = useCallback(() => {
-    setResults([]);
+    answerRef.current++;
+    setRest([]);
+    setLead([]);
+    setPending(null);
     setHasSearched(false);
     setFailed(false);
     setByLook(false);
   }, []);
   const handleError = useCallback(() => {
-    setResults([]);
+    answerRef.current++;
+    setRest([]);
+    setLead([]);
+    setPending(null);
     setFailed(true);
   }, []);
+
+  // Filenames are on screen already; the galleries that match take longer,
+  // because their photos are chosen by the text model.
+  useEffect(() => {
+    if (!pending || pending.failed) return;
+    const mine = new AbortController();
+    const answer = answerRef.current;
+    // Aborting alone leaves a gap: a reply can land after a newer answer is
+    // set and before this effect is cleaned up.
+    const stale = () => mine.signal.aborted || answerRef.current !== answer;
+    void (async () => {
+      try {
+        const params = new URLSearchParams({ q: pending.query, type: "notes" });
+        const res = await fetch(`/api/search?${params}`, { signal: mine.signal });
+        if (!res.ok) throw new Error("Gallery search failed");
+        const found = (await res.json()).results as SearchResult[];
+        if (stale()) return;
+        setLead(oneFromEachFirst(found));
+        setPending(null);
+      } catch {
+        if (!stale()) setPending({ query: pending.query, failed: true });
+      }
+    })();
+    return () => mine.abort();
+  }, [pending]);
 
   const loadLinks = useCallback(async () => {
     const res = await fetch("/api/picks").catch(() => null);
@@ -157,6 +198,19 @@ function GlobalSearchInner() {
   };
 
   const pickedIds = new Set(tray.photos.map((p) => p.id));
+  // A photo the filenames already show is not repeated above them.
+  const leadOnly = notIn(rest, lead);
+  // Two rows when filenames match too: either could be what was meant (a word
+  // in the notes, or a guest's name), so both are in reach without scrolling far.
+  const twoRows = columnCount * 2;
+  const canFold = resultType === "filename" && rest.length > 0 && leadOnly.length > twoRows;
+  const leadShown = canFold && !allGalleries ? leadOnly.slice(0, twoRows) : leadOnly;
+  const nothing = lead.length === 0 && rest.length === 0;
+  const filenameSwitch = (resultType === "filename" || byLook) && (
+    <button type="button" onClick={() => setByLook((v) => !v)} className={HEADING_ACTION}>
+      {byLook ? "Match filenames too" : "Search the pictures instead"}
+    </button>
+  );
   const trayOpen = tray.photos.length > 0 || !!tray.editing;
 
   return (
@@ -204,7 +258,7 @@ function GlobalSearchInner() {
           {/* This page used to render NOTHING while a semantic query ran — the
               embed is a GPU round-trip and a cold start is several seconds, so
               the page just sat there looking broken. */}
-          {searching && results.length === 0 && (
+          {searching && nothing && (
             <ElephantWalk
               className="mx-auto max-w-[400px] py-8"
               message="Searching your archive…"
@@ -219,7 +273,7 @@ function GlobalSearchInner() {
             </p>
           )}
 
-          {hasSearched && !searching && !failed && results.length === 0 && (
+          {hasSearched && !searching && !failed && nothing && (
             <div className="text-center py-16">
               <p className="caption-italic">
                 No images found. Try a different search term.
@@ -236,37 +290,54 @@ function GlobalSearchInner() {
             </div>
           )}
 
-          {results.length > 0 && (
-            <div>
-              <div className="mb-6 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 border-b border-stone-200 pb-3">
-                <p className="text-[14px] text-stone-600">
-                  {resultType === "semantic" ? "Best matches, a few from each gallery first" : "Filenames that match"}
-                </p>
-                {(resultType === "filename" || byLook) && (
-                  <button
-                    type="button"
-                    onClick={() => setByLook((v) => !v)}
-                    className="py-1 text-[14px] text-stone-900 underline underline-offset-4 hover:text-accent-hover"
+          {!nothing && (
+            <div className={`space-y-12 transition-opacity duration-300 ${searching ? "opacity-40" : ""}`}>
+              {(leadOnly.length > 0 || pending) && (
+                <section aria-busy={!!pending && !pending.failed}>
+                  <ResultsHeading title="Galleries that match">
+                    {rest.length === 0 && filenameSwitch}
+                    {canFold && (
+                      <button type="button" onClick={() => setAllGalleries((v) => !v)} className={HEADING_ACTION}>
+                        {allGalleries ? "Show fewer" : `Show all ${leadOnly.length}`}
+                      </button>
+                    )}
+                    {pending?.failed && (
+                      <button
+                        type="button"
+                        onClick={() => setPending({ query: pending.query, failed: false })}
+                        className={HEADING_ACTION}
+                      >
+                        Try again
+                      </button>
+                    )}
+                  </ResultsHeading>
+                  {pending?.failed ? (
+                    <p role="alert" className="text-[14px] text-stone-600">
+                      These didn&rsquo;t load. The filenames below did.
+                    </p>
+                  ) : pending ? (
+                    <WaitingRows columns={columnCount} />
+                  ) : (
+                    <ResultsGrid results={leadShown} columns={columnCount} pickedIds={pickedIds} onPick={pick} />
+                  )}
+                </section>
+              )}
+              {rest.length > 0 && (
+                <section>
+                  <ResultsHeading
+                    title={
+                      resultType !== "semantic"
+                        ? "Filenames that match"
+                        : leadOnly.length > 0
+                          ? "Other photos that look close"
+                          : "Best matches, a few from each gallery first"
+                    }
                   >
-                    {byLook ? "Match filenames too" : "Search the pictures instead"}
-                  </button>
-                )}
-              </div>
-
-              <div className={`flex gap-1.5 transition-opacity duration-300 ${searching ? "opacity-40" : ""}`}>
-                {distributeToColumns(results, columnCount).map((col, colIdx) => (
-                  <div key={colIdx} className="min-w-0 flex-1 flex flex-col gap-1.5">
-                    {col.map((result) => (
-                      <SearchResultCard
-                        key={result.id}
-                        result={result}
-                        picked={pickedIds.has(result.id)}
-                        onPick={pick}
-                      />
-                    ))}
-                  </div>
-                ))}
-              </div>
+                    {filenameSwitch}
+                  </ResultsHeading>
+                  <ResultsGrid results={rest} columns={columnCount} pickedIds={pickedIds} onPick={pick} />
+                </section>
+              )}
             </div>
           )}
         </div>
@@ -307,6 +378,62 @@ function GlobalSearchInner() {
     </div>
   );
 }
+
+const HEADING_ACTION = "py-1 text-[14px] text-stone-900 underline underline-offset-4 hover:text-accent-hover";
+
+/** Says why the photos under it are here. */
+function ResultsHeading({ title, children }: { title: string; children?: React.ReactNode }) {
+  return (
+    <div className="mb-6 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 border-b border-stone-200 pb-3">
+      <h2 className="text-[14px] text-stone-600">{title}</h2>
+      {children}
+    </div>
+  );
+}
+
+function ResultsGrid({
+  results,
+  columns,
+  pickedIds,
+  onPick,
+}: {
+  results: SearchResult[];
+  columns: number;
+  pickedIds: ReadonlySet<string>;
+  onPick: (r: SearchResult) => void;
+}) {
+  return (
+    <div className="flex gap-1.5">
+      {distributeToColumns(results, columns).map((col, i) => (
+        <div key={i} className="min-w-0 flex-1 flex flex-col gap-1.5">
+          {col.map((r) => (
+            <SearchResultCard key={r.id} result={r} picked={pickedIds.has(r.id)} onPick={onPick} />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Same shape as cards whose photos have not loaded, so little moves when they arrive. */
+function WaitingRows({ columns }: { columns: number }) {
+  return (
+    <div role="status">
+      <span className="sr-only">Finding photos in the galleries that match</span>
+      <div aria-hidden className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+        {Array.from({ length: columns * 2 }, (_, i) => (
+          <div key={i}>
+            <div className="aspect-square animate-pulse bg-stone-100" />
+            <div className="py-1.5 text-[12px]">&nbsp;</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** One photo from each matching gallery, then the rest: the first rows show the range. */
+const oneFromEachFirst = (found: SearchResult[]) => spreadAcrossGalleries(found, 1);
 
 /** Distribute items into N columns round-robin */
 function distributeToColumns<T>(items: T[], colCount: number): T[][] {

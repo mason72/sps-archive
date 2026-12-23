@@ -15,3 +15,12 @@ export function spreadAcrossGalleries<T extends { eventId: string }>(results: T[
   }
   return [...first, ...rest];
 }
+
+/**
+ * The photos of `these` that `others` does not already show. By gallery and
+ * filename, not id: a shoot uploaded twice holds two rows for one photo.
+ */
+export function notIn<T extends { eventId: string; filename: string }>(others: T[], these: T[]): T[] {
+  const shown = new Set(others.map((r) => `${r.eventId}:${r.filename}`));
+  return these.filter((r) => !shown.has(`${r.eventId}:${r.filename}`));
+}

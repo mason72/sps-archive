@@ -1261,6 +1261,10 @@ whose note has EVERY word. They lead the results, marked `fromNotes`; the pictur
   sampled. The notes' photos are added to the picture matches and never replace one.
 - A finished picture search waits 1.5 s at most for the notes. A failure or timeout is reported after the response as
   `search.notes`, not `search`: alerts are one an hour per name, and this must not use up the one for a real outage.
+- When FILENAMES match, `type=auto` answers with them at once plus `galleriesMatch` (a check of the notes, no model),
+  and the page then asks for `type=notes` to fill "Galleries that match" above them. The two are separate requests
+  because the text model can be asleep for 15 s. Words must match whole here ("Chris" is not "Christmas"): the query
+  may be a guest's name. If that request fails, the page says so and offers a retry.
 - The notes are written in TDP Books (`docs/work-map/catalog.jsonl`, skill `pull-samples`) and sent here by its
   `update_map.py publish`. A gallery with no note is found by its pictures only, so publish after adding galleries.
 - It finds the right gallery more surely than the right photo: in a gallery with several sets, the photos shown are

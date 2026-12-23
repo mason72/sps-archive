@@ -25,7 +25,7 @@ describe("noteWordPatterns", () => {
     ["selfies", " selfie wall "], ["cookies", " cookie jar "], ["ties", " bow tie "], ["cars", " vintage car "],
   ])("matches plural and singular: %s", (q, words) => expect(finds(q, words)).toBe(true));
   it("does not shorten glass or gas", () => {
-    expect(noteWordPatterns("glass gas")).toEqual([" (glass)", " (gas )"]);
+    expect(noteWordPatterns("glass gas")).toEqual([" (glass|glasses)", " (gas )"]);
   });
   it("wants a number or a short word whole", () => {
     expect(finds("20", " sko 2024 ")).toBe(false);
@@ -35,6 +35,17 @@ describe("noteWordPatterns", () => {
     expect(finds("car", " two vintage cars ")).toBe(true);
     expect(finds("cars", " caroline s big day ")).toBe(false);
     expect(finds("hats", " hatch ")).toBe(false);
+  });
+  it("matches whole words only when asked, plurals included", () => {
+    const whole = (q: string, words: string) =>
+      noteWordPatterns(q, { wholeWords: true })!.every((p) => new RegExp(p, "u").test(words));
+    expect(whole("chris", " christmas party ")).toBe(false);
+    expect(finds("chris", " christmas party ")).toBe(true);
+    expect(whole("chris", " chris and ana ")).toBe(true);
+    expect(whole("overhead booths", " photo booth overhead ")).toBe(true);
+    expect(whole("party", " two parties ")).toBe(true);
+    expect(whole("branch", " pine branches ")).toBe(true);
+    expect(whole("2024", " sko 2024 ")).toBe(true);
   });
   it("folds accents", () => expect(finds("Aprés", " apres ski party ")).toBe(true));
   it("lets no regex syntax through", () => {
