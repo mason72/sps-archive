@@ -983,18 +983,21 @@ export type Database = {
       gallery_notes: {
         Row: {
           event_id: string
+          phrases: string[]
           star: number
           updated_at: string
           words: string
         }
         Insert: {
           event_id: string
+          phrases?: string[]
           star?: number
           updated_at?: string
           words: string
         }
         Update: {
           event_id?: string
+          phrases?: string[]
           star?: number
           updated_at?: string
           words?: string
@@ -1291,6 +1294,24 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      note_phrases: {
+        Row: {
+          embedding: string
+          model: string
+          words: string
+        }
+        Insert: {
+          embedding: string
+          model: string
+          words: string
+        }
+        Update: {
+          embedding?: string
+          model?: string
+          words?: string
+        }
+        Relationships: []
       }
       ops_config: {
         Row: {
