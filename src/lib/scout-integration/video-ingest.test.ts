@@ -468,7 +468,7 @@ describe("a Scout clip", () => {
     pipelineWrites(MUTED);
     await ingest();
     const detail = await postcardDetail(store(), PID);
-    expect(detail).toMatchObject({ status: "ready", media_type: "video", crew: [] });
+    expect(detail).toMatchObject({ status: "ready", media_type: "video", crew: [], faces: [] });
   });
 });
 
