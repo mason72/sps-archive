@@ -142,7 +142,8 @@ Defined for face clustering and Smart Stacks. Populated only when the Modal pipe
 
 ### Database Functions (RPC) — *used by semantic/face search, dormant*
 ```sql
-search_images_by_embedding(query_embedding vector(768), target_event_id uuid?, match_threshold real = 0.2, match_count int = 50)
+search_images_by_embedding(query_embedding vector(1152), target_user_id uuid, target_event_id uuid?, match_threshold real = 0.02, match_count int = 50)
+  -- with target_event_id: exact, every photo in that event. Without: fingerprint shortlist (migration 112)
 search_faces_by_embedding(query_embedding vector(512), target_event_id uuid?, match_threshold real = 0.6, match_count int = 50)
 ```
 

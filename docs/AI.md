@@ -171,6 +171,10 @@ Badge states: `/dev/status`.
   `score_images_by_embedding`) all REQUIRE `target_user_id` — ownership can't
   be forgotten (the getAuthUser IDOR class) — and gate on
   `thumbnail_generated`, never legacy `processing_status`.
+- `search_images_by_embedding` has two modes (migration 112): with an event id
+  it scores every photo in that event (exact; ~0.1 s warm at 12,659 photos,
+  up to ~10 s the first time a 34,000-photo gallery is read from disk);
+  without one it uses the archive-wide fingerprint shortlist.
 - Thresholds are ADAPTIVE, not constants (`src/lib/ai-index/search-filter.ts`):
   keep matches within 60% of the top score, floor 0.04. SigLIP cosines are
   small (real matches 0.05-0.16) and overlap nonsense ranges; fixed constants
