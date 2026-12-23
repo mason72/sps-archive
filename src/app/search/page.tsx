@@ -28,6 +28,8 @@ interface SearchResult {
   originalUrl?: string;
   score: number;
   eventName: string;
+  /** Its gallery's written note matched the words typed. */
+  fromNotes?: boolean;
   /** From a password-protected gallery: shown to the owner, never shareable. */
   locked: boolean;
 }
@@ -66,7 +68,10 @@ function GlobalSearchInner() {
   // fresh closures per render would re-trigger its search effect in a loop.
   const handleResults = useCallback((r: unknown[], type: string) => {
     const found = r as SearchResult[];
-    setResults(type === "semantic" ? spreadAcrossGalleries(found) : found);
+    // Galleries whose notes hold every word lead, already a few from each.
+    const lead = found.filter((x) => x.fromNotes);
+    const rest = found.filter((x) => !x.fromNotes);
+    setResults(type === "semantic" ? [...lead, ...spreadAcrossGalleries(rest)] : found);
     setResultType(type);
     setHasSearched(true);
     setFailed(false);
