@@ -14,6 +14,7 @@ Why: four draft jobs (Money20/20 Europe 2024, Money20/20 Asia 2024, World Employ
 - Verified: desktop in Mason's Chrome (localhost, real TDP Work), phone via `scripts/triage/phone-probe.mjs` at 390x844 touch on `next start` (pick page, viewer, sidebar sheet, Not live filter, bad link); one add-and-remove on the Cybercon 2023 draft, restored (0 members, publish flag null).
 - Follow-up noted: /login's `redirect` is followed unvalidated (`window.location.href = redirect`), so a crafted link can bounce someone to another site after sign-in. Pre-existing.
 - Follow-up noted: Copy to... loads only the newest 100 galleries and filters them in the browser (1,472 on info@), so an older target gallery cannot be found there. TDP Work is pinned, so it is unaffected.
+  - Built 2027-01-02 (branch `burn/copy-to-picker`): the picker searches every gallery through `/api/events?q=` (two characters or more, 250 ms pause, newest answer wins) and says when it shows only part. Pure rules and tests: `src/lib/events/gallery-picker.ts`. Not looked at in a browser when built.
 
 ## Justin, 2026-11-16: tooltips + Highlights picker (shipped 5e13b58, 441bb3c)
 - [x] Hover labels on every icon button + guard test (5e13b58, verified on production).

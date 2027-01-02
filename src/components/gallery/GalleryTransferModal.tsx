@@ -1,18 +1,18 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, FolderOpen, Loader2, Lock, Plus, Search, X } from "lucide-react";
 import { toast } from "sonner";
-
-interface GalleryOption {
-  id: string;
-  name: string;
-  /** Null when the count was unavailable — render nothing, never "0 images". */
-  imageCount: number | null;
-  coverThumbnailUrl: string | null;
-  isWebsite: boolean;
-}
+import {
+  galleryPickerUrl,
+  pickerMoreNote,
+  pickerNote,
+  pickerSearchTerm,
+  toGalleryOptions,
+  type GalleryOption,
+  type PickerResponse,
+} from "@/lib/events/gallery-picker";
 
 interface SectionOption {
   id: string;
@@ -51,6 +51,10 @@ export function GalleryTransferModal({
 }: GalleryTransferModalProps) {
   const [galleries, setGalleries] = useState<GalleryOption[] | null>(null);
   const [query, setQuery] = useState("");
+  /** Set when the server holds more galleries than the list shows. */
+  const [moreNote, setMoreNote] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const reqId = useRef(0);
   const [selectedGallery, setSelectedGallery] = useState<GalleryOption | null>(null);
   const [sections, setSections] = useState<SectionOption[] | null>(null);
   const [sectionQuery, setSectionQuery] = useState("");
@@ -58,40 +62,39 @@ export function GalleryTransferModal({
   const [newSectionName, setNewSectionName] = useState("");
   const [isWorking, setIsWorking] = useState(false);
 
-  // Load the gallery list once.
+  // The gallery list: the newest galleries until something is typed, then a
+  // search of EVERY gallery, run by the server. (It used to load the newest
+  // 100 once and filter those in the browser, so an older gallery could not be
+  // found at all.) Only the newest request may answer: a slow reply to an
+  // earlier keystroke must not replace the list for the current one.
+  const term = pickerSearchTerm(query);
   useEffect(() => {
-    let cancelled = false;
-    fetch("/api/events?limit=100")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled || !data) return;
-        type EventRow = {
-          id: string;
-          name: string;
-          settings?: Record<string, unknown> | null;
-          images?: Array<{ count: number }> | null;
-          coverThumbnailUrl?: string | null;
-        };
-        const list = ((data.events ?? []) as EventRow[])
-          .filter((e) => e.id !== currentEventId)
-          .map((e) => ({
-            id: e.id,
-            name: e.name,
-            imageCount: e.images?.[0]?.count ?? null,
-            coverThumbnailUrl: e.coverThumbnailUrl ?? null,
-            isWebsite:
-              e.settings?.website === true || e.settings?.work === true,
-          }))
-          // Moves re-home images; site galleries link, never own. Copies may
-          // target them — that's exactly how site curation works.
-          .filter((e) => (mode === "move" ? !e.isWebsite : true));
-        setGalleries(list);
-      })
-      .catch(() => setGalleries([]));
-    return () => {
-      cancelled = true;
-    };
-  }, [currentEventId, mode]);
+    const id = ++reqId.current;
+    // The list on screen stays until the answer lands: blanking it on every
+    // keystroke loses the place in it.
+    const t = setTimeout(
+      () => {
+        fetch(galleryPickerUrl(term))
+          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
+          .then((data: PickerResponse) => {
+            if (id !== reqId.current) return;
+            setGalleries(toGalleryOptions(data, currentEventId, mode));
+            setMoreNote(pickerMoreNote(data, term));
+            setLoadFailed(false);
+          })
+          .catch(() => {
+            if (id !== reqId.current) return;
+            // Not an empty list: "no galleries match" would be a wrong answer.
+            setGalleries([]);
+            setMoreNote(null);
+            setLoadFailed(true);
+          });
+      },
+      // The first load goes at once; typing waits for a pause.
+      term ? 250 : 0
+    );
+    return () => clearTimeout(t);
+  }, [term, currentEventId, mode]);
 
   // Load sections when a gallery is picked.
   useEffect(() => {
@@ -120,11 +123,11 @@ export function GalleryTransferModal({
     return () => document.removeEventListener("keydown", handleKey);
   }, [onClose]);
 
-  const filtered = useMemo(() => {
-    if (!galleries) return null;
-    const q = query.trim().toLowerCase();
-    return q ? galleries.filter((g) => g.name.toLowerCase().includes(q)) : galleries;
-  }, [galleries, query]);
+  // The server did the search; nothing is filtered here. (Filtering the first
+  // page in the browser is what used to answer "no galleries match" about
+  // galleries it had never loaded.)
+  const filtered = galleries;
+  const listNote = pickerNote(query, term, moreNote);
 
   const filteredSections = useMemo(() => {
     if (!sections) return null;
@@ -237,12 +240,17 @@ export function GalleryTransferModal({
                 <div className="flex items-center justify-center py-10">
                   <Loader2 className="h-4 w-4 animate-spin text-stone-300" />
                 </div>
+              ) : loadFailed ? (
+                <p className="px-4 py-8 text-center text-[12px] text-red-700">
+                  Could not load galleries. Type again to retry.
+                </p>
               ) : filtered.length === 0 ? (
                 <p className="px-4 py-8 text-center text-[12px] text-stone-400">
-                  No other galleries{query ? " match" : ""}
+                  {listNote ?? `No other galleries${term ? " match" : ""}`}
                 </p>
               ) : (
-                filtered.map((g) => (
+                <>
+                {filtered.map((g) => (
                   <button
                     key={g.id}
                     onClick={() => setSelectedGallery(g)}
@@ -280,7 +288,13 @@ export function GalleryTransferModal({
                       <Check className="h-4 w-4 shrink-0 text-accent" />
                     )}
                   </button>
-                ))
+                ))}
+                {listNote && (
+                  <p className="border-t border-stone-100 px-4 py-3 text-[11px] text-stone-400">
+                    {listNote}
+                  </p>
+                )}
+                </>
               )}
             </div>
           </div>
