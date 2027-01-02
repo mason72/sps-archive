@@ -30,7 +30,9 @@
 import type { createServiceClient } from "@/lib/supabase/server";
 import {
   INNGEST_PLAN,
+  readInngestBilledUsage,
   readInngestUsage,
+  type InngestBilledUsage,
   type InngestUsageReading,
 } from "@/lib/inngest/usage";
 
@@ -78,6 +80,13 @@ export type ComputeSize = (typeof COMPUTE_SIZES)[number];
  *     last 24 hours alone (a tenth of the month in one day is a bulk job or a
  *     loop and warns; three tenths is critical, before the averages catch up).
  *     Baseline measured 2026-11-29: ~490 a day (the crons), ~15,000 a month.
+ *     Since 2027-01-02 the month is judged from what Inngest has BILLED
+ *     (account usage, every environment), because the in-app count read about
+ *     half of the bill on 2026-11-30. The in-app count still carries the
+ *     24-hour rule and the forecast for the rest of the month, doubled (that
+ *     one measurement). The ratio between bill and count is measured each run
+ *     and SHOWN, never used to scale: a burst reaches the bill hours before
+ *     the rolling count absorbs it, so a live ratio raised false alarms.
  */
 export const THRESHOLDS = {
   vectorMemoryWarn: 0.6,
@@ -98,6 +107,12 @@ export const THRESHOLDS = {
   inngestDayWarn: 0.1,
   inngestDayCritical: 0.3,
   inngestPaceMinReadings: 72,
+  /** Billed executions per counted one, measured once (2026-11-30: 30,863 against ~15,000). */
+  inngestBilledPerCounted: 2,
+  /** Hours of the billing month needed before a billed reading is checked against the count. */
+  inngestBillCheckMinHours: 72,
+  /** A bill under this share of the app's own count for the same days is not believed. */
+  inngestBillFloor: 0.5,
 } as const;
 
 export interface CapacityReading {
@@ -127,6 +142,13 @@ export interface CapacitySnapshot {
    * finding); absent = not read at all (callers that only test the database).
    */
   inngest?: InngestUsageReading | null;
+  /**
+   * What Inngest has billed this month so far (the meter the quota is judged
+   * on). null = the read failed (a finding; the month is then judged from the
+   * in-app count); absent = not read at all, and the in-app count is judged
+   * undoubled, as it was before 2027-01-02.
+   */
+  inngestBilled?: InngestBilledUsage | null;
   /** Why a reading is missing. A reading that could not be taken is a finding. */
   errors: string[];
 }
@@ -209,6 +231,11 @@ export interface AssessOptions {
    * (summarizeInngestHistory). Without it only the 24-hour thresholds apply.
    */
   inngestHistory?: InngestHistory | null;
+  /**
+   * The in-app count over the current billing month (inAppSince), for checking
+   * that a billed reading is believable. Without it the reading is believed.
+   */
+  inngestPeriodInApp?: InAppPeriod | null;
 }
 
 /** Turn one reading into the list of things worth telling a person. Pure. */
@@ -374,29 +401,88 @@ export function assessCapacity(
     }
   }
 
+  // Inngest. Two readings: the bill (what the quota is enforced on) and the
+  // app's own 24-hour count (which sees a runaway the same hour, and reads
+  // about half of the bill).
+  const counted = snapshot.inngest ?? null;
+  const bill = judgeInngestBill(snapshot.inngestBilled, options.inngestPeriodInApp ?? null, now);
+  const billed = bill.billed;
+  if (bill.state === "unreadable" || bill.state === "implausible") {
+    findings.push({
+      key: "inngest-billing-unreadable",
+      severity: "warn",
+      headline:
+        bill.state === "implausible"
+          ? "Inngest's billed total looks wrong, so the capacity check is not using it"
+          : "The capacity check could not read what Inngest has billed this month",
+      detail:
+        bill.state === "implausible" && snapshot.inngestBilled && options.inngestPeriodInApp
+          ? `Inngest's meter says ${n(snapshot.inngestBilled.executions)} billed since ` +
+            `${snapshot.inngestBilled.periodStart.slice(0, 10)}, while the app counted about ` +
+            `${n(options.inngestPeriodInApp.total)} over the same days. The bill covers every ` +
+            `environment, so it cannot truly be under half of the app's count.`
+          : snapshot.errors.filter((e) => e.startsWith("inngest billed")).join(" | ") ||
+            "no reading returned",
+      action:
+        (counted
+          ? "The month is being judged from the app's own count of runs and steps, doubled, " +
+            "because that count read about half of the bill on 2026-11-30. "
+          : "The app's own count could not be read either, so nothing is watching the quota. ") +
+        "Compare with the Inngest dashboard's Billing page. A 401 or 403 means the signing key " +
+        "is not accepted by the account usage API (src/lib/inngest/usage.ts); it then needs an " +
+        "API key of its own.",
+    });
+  }
   if (snapshot.inngest === null) {
     findings.push({
       key: "inngest-unreadable",
       severity: "warn",
       headline: "The capacity check could not read how many Inngest executions were used",
       detail:
-        snapshot.errors.filter((e) => e.startsWith("inngest")).join(" | ") || "no reading returned",
+        snapshot.errors.filter((e) => e.startsWith("inngest usage")).join(" | ") ||
+        "no reading returned",
       action:
-        "Until this clears, nothing warns before the Inngest free plan's monthly quota pauses " +
-        "every background job. Check the usage on the Inngest dashboard's Billing page, then " +
+        (billed
+          ? "The month's billed total is still being watched, but nothing sees a runaway job " +
+            "the same day until this clears. "
+          : "Until this clears, nothing warns before the Inngest free plan's monthly quota pauses " +
+            "every background job. ") +
+        "Check the usage on the Inngest dashboard's Billing page, then " +
         "the Insights API (src/lib/inngest/usage.ts): a 401 or 403 means the signing key or the " +
         "plan no longer allows it.",
     });
-  } else if (snapshot.inngest) {
-    const quota = INNGEST_PLAN.monthlyExecutions;
-    const day = snapshot.inngest.executions_24h;
+  }
+  if (counted || billed) {
+    // The allowance Inngest reports wins over the constant, so a plan change
+    // moves the number without a deploy.
+    const quota = billed?.executionsLimit ?? INNGEST_PLAN.monthlyExecutions;
+    const onFreeQuota = quota === INNGEST_PLAN.monthlyExecutions;
+    // Billed executions per counted one. A caller that takes no billed reading
+    // at all (absent) gets the count as is; everywhere else it is doubled.
+    const factor = bill.state === "absent" ? 1 : T.inngestBilledPerCounted;
+    const day = counted ? counted.executions_24h * factor : 0;
     // A pace needs 3 days of hourly readings: one rolling day x 30 is not a
     // pace (and the 24-hour thresholds already judge one day). Until then, and
     // when the history could not be read, only the 24-hour rules apply.
-    const h = options.inngestHistory ?? { mean7d: day, readings7d: 1, total30d: day, hours30d: 1 };
-    const pace = h.mean7d * 30;
-    const usedRatio = h.total30d / quota;
-    const paceRatio = h.readings7d >= T.inngestPaceMinReadings ? pace / quota : 0;
+    const h = counted
+      ? (options.inngestHistory ?? {
+          mean7d: counted.executions_24h,
+          readings7d: 1,
+          total30d: counted.executions_24h,
+          hours30d: 1,
+        })
+      : null;
+    // The month: what is billed so far when that can be believed, else the
+    // last 30 days of the app's count.
+    const used = billed ? billed.executions : h ? h.total30d * factor : 0;
+    // Where it is heading: billed so far plus the rest of the month at the
+    // 7-day rate, else the 7-day rate for 30 days.
+    const daysLeft = billed
+      ? Math.max(0, (Date.parse(billed.periodEnd) - now.getTime()) / 86_400_000)
+      : 30;
+    const pace = h ? (billed ? billed.executions : 0) + daysLeft * h.mean7d * factor : 0;
+    const usedRatio = used / quota;
+    const paceRatio = h && h.readings7d >= T.inngestPaceMinReadings ? pace / quota : 0;
     const dayRatio = day / quota;
     const critical =
       usedRatio >= T.inngestCritical ||
@@ -405,24 +491,33 @@ export function assessCapacity(
     const warn =
       usedRatio >= T.inngestWarn || paceRatio >= T.inngestWarn || dayRatio >= T.inngestDayWarn;
     if (critical || warn) {
-      const plan = `the ${INNGEST_PLAN.name} plan's ${n(quota)}`;
+      const plan = onFreeQuota
+        ? `the ${INNGEST_PLAN.name} plan's ${n(quota)}`
+        : `the plan's ${n(quota)}`;
       // The headline names the reading that set the severity.
       const causes = [
         {
           hit: (c: number) => usedRatio >= c,
-          text: `Background jobs have used about ${n(h.total30d)} Inngest executions in 30 days, ${pct(usedRatio)} of ${plan}`,
+          text: billed
+            ? `Inngest has billed ${n(used)} executions so far this month, ${pct(usedRatio)} of ${plan}`
+            : `Background jobs have used about ${n(used)} Inngest executions in 30 days, ${pct(usedRatio)} of ${plan}`,
           critical: T.inngestCritical,
           warn: T.inngestWarn,
         },
         {
           hit: (c: number) => dayRatio >= c,
-          text: `Background jobs used ${n(day)} Inngest executions in the last 24 hours, ${pct(dayRatio)} of ${plan} for a month`,
+          text:
+            factor === 1
+              ? `Background jobs used ${n(day)} Inngest executions in the last 24 hours, ${pct(dayRatio)} of ${plan} for a month`
+              : `Background jobs used about ${n(day)} Inngest executions in the last 24 hours (${n(counted?.executions_24h ?? 0)} counted, doubled), ${pct(dayRatio)} of ${plan} for a month`,
           critical: T.inngestDayCritical,
           warn: T.inngestDayWarn,
         },
         {
           hit: (c: number) => paceRatio >= c,
-          text: `Background jobs are on pace for ${n(pace)} Inngest executions a month, ${pct(paceRatio)} of ${plan}`,
+          text: billed
+            ? `Background jobs are on course for about ${n(pace)} Inngest executions this month, ${pct(paceRatio)} of ${plan}`
+            : `Background jobs are on pace for ${n(pace)} Inngest executions a month, ${pct(paceRatio)} of ${plan}`,
           critical: T.inngestCritical,
           warn: T.inngestWarn,
         },
@@ -432,21 +527,46 @@ export function assessCapacity(
         causes.find((c) => c.hit(c.warn)) ??
         causes[0]
       ).text;
+      const detail = [
+        billed
+          ? `Inngest's own meter: ${n(billed.executions)} billed since ${billed.periodStart.slice(0, 10)}, ` +
+            `every environment counted (it can lag by some hours).`
+          : null,
+        counted && h
+          ? `The app's count: ${n(counted.executions_24h)} in the last 24 hours ` +
+            `(${n(counted.runs_24h)} runs + ${n(counted.step_attempts_24h)} step attempts); ` +
+            `${n(h.mean7d)} a day on average over the last 7 days ` +
+            `(${h.readings7d} hourly reading${h.readings7d === 1 ? "" : "s"}); ` +
+            `about ${n(h.total30d)} in the last 30 days (from ${h.hours30d} of 720 hours of readings). ` +
+            `A normal day is about 500.`
+          : null,
+        counted && factor !== 1
+          ? `The app's count is doubled in the 24-hour and forecast figures, because it read ` +
+            `about half of the bill on 2026-11-30.`
+          : null,
+        billed && bill.ratio !== null
+          ? `This month so far Inngest billed ${bill.ratio.toFixed(2)} for each execution the app counted.`
+          : null,
+        onFreeQuota
+          ? `At ${n(quota)} in a month Inngest PAUSES every background job, these alarms included, ` +
+            `until the plan is upgraded.`
+          : `${n(quota)} is the allowance Inngest reports for this account.`,
+      ]
+        .filter(Boolean)
+        .join(" ");
       findings.push({
         key: "inngest-executions",
         severity: critical ? "critical" : "warn",
         headline,
-        detail:
-          `${n(day)} in the last 24 hours (${n(snapshot.inngest.runs_24h)} runs + ` +
-          `${n(snapshot.inngest.step_attempts_24h)} step attempts); ${n(h.mean7d)} a day on ` +
-          `average over the last 7 days (${h.readings7d} hourly reading${h.readings7d === 1 ? "" : "s"}); ` +
-          `about ${n(h.total30d)} in the last 30 days (from ${h.hours30d} of 720 hours of readings). ` +
-          `A normal day is about 500. At ${n(quota)} in a month Inngest PAUSES every background ` +
-          `job, these alarms included, until the plan is upgraded.`,
+        detail,
         action:
-          "Upgrade the Inngest account to Pro before the quota runs out (Inngest dashboard, " +
-          "Billing: $99/month for 1M executions; docs/OPS.md, Inngest plan). If a bulk ingest " +
-          "or an SPS/Pixieset pull is running, that is the cause: upgrade, then let it finish. " +
+          (onFreeQuota
+            ? "Upgrade the Inngest account to Pro before the quota runs out (Inngest dashboard, " +
+              "Billing: $99/month for 1M executions; docs/OPS.md, Inngest plan). "
+            : "Check the Inngest dashboard's Billing page for what passing the allowance costs " +
+              "on this plan (docs/OPS.md, Inngest plan). ") +
+          "If a bulk ingest or an SPS/Pixieset pull is running, that is the cause" +
+          (onFreeQuota ? ": upgrade, then let it finish. " : ". ") +
           "If nothing big is running, look for a loop in the dashboard's Runs view.",
       });
     }
@@ -504,14 +624,20 @@ export async function readCapacity(supabase: SupabaseDB): Promise<CapacitySnapsh
   // Insights reading is 0. Stored beside production's, a 0 would pull the
   // averages down and hide a real spend. A preview takes no reading at all.
   if (!readsInngestUsage(process.env.VERCEL_ENV)) return { capacity, backlog, errors };
+  // Two readings, each allowed to fail alone: the app's own 24-hour count (sees
+  // a runaway the same hour) and Inngest's billed total for the month (the
+  // number the quota is enforced on).
+  const [counted, billed] = await Promise.allSettled([readInngestUsage(), readInngestBilledUsage()]);
+  const why = (r: PromiseRejectedResult) =>
+    r.reason instanceof Error ? r.reason.message : String(r.reason);
   let inngest: InngestUsageReading | null = null;
-  try {
-    inngest = await readInngestUsage();
-  } catch (err) {
-    errors.push(`inngest usage: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  if (counted.status === "fulfilled") inngest = counted.value;
+  else errors.push(`inngest usage: ${why(counted)}`);
+  let inngestBilled: InngestBilledUsage | null = null;
+  if (billed.status === "fulfilled") inngestBilled = billed.value;
+  else errors.push(`inngest billed: ${why(billed)}`);
 
-  return { capacity, backlog, inngest, errors };
+  return { capacity, backlog, inngest, inngestBilled, errors };
 }
 
 /** Production and local runs read Inngest usage; previews do not (see readCapacity). Pure. */
@@ -557,14 +683,19 @@ export async function runCapacityCheck(
   const snapshot = await readCapacity(supabase);
   const earlier = await earlierBacklog(supabase);
   const inngestHistory = snapshot.inngest
-    ? await readInngestHistory(supabase, snapshot.inngest.executions_24h)
-    : { history: null, error: null };
+    ? await readInngestHistory(
+        supabase,
+        snapshot.inngest.executions_24h,
+        snapshot.inngestBilled?.periodStart
+      )
+    : { history: null, period: null, error: null };
   const historyError = [earlier.error, inngestHistory.error].filter(Boolean).join(" | ") || null;
   const findings = assessCapacity(snapshot, {
     aiEnabled: options.aiEnabled,
     earlierBacklogPhotos: earlier.photos,
     historyError,
     inngestHistory: inngestHistory.history,
+    inngestPeriodInApp: inngestHistory.period,
   });
   if (!notify) return { findings, alerted: [], emailed: false, snapshot };
 
@@ -686,8 +817,9 @@ export interface InngestHistory {
  */
 async function readInngestHistory(
   supabase: SupabaseDB,
-  current: number
-): Promise<{ history: InngestHistory | null; error: string | null }> {
+  current: number,
+  periodStart?: string
+): Promise<{ history: InngestHistory | null; period: InAppPeriod | null; error: string | null }> {
   const now = new Date();
   const since = new Date(now.getTime() - 30 * 24 * 3_600_000).toISOString();
   // 30 days of hourly readings is 720, but manual runs and retries add rows
@@ -706,11 +838,17 @@ async function readInngestHistory(
       .order("taken_at", { ascending: false })
       .order("id", { ascending: false })
       .range(page * PAGE, page * PAGE + PAGE - 1);
-    if (error) return { history: null, error: `capacity_snapshots (inngest): ${error.message}` };
+    if (error) {
+      return { history: null, period: null, error: `capacity_snapshots (inngest): ${error.message}` };
+    }
     rows.push(...((data ?? []) as Array<{ taken_at: string; executions: unknown }>));
     if ((data ?? []).length < PAGE) break;
   }
-  return { history: summarizeInngestHistory(rows, current, now), error: null };
+  return {
+    history: summarizeInngestHistory(rows, current, now),
+    period: periodStart ? inAppSince(rows, current, now, new Date(periodStart)) : null,
+    error: null,
+  };
 }
 
 /** A stored count, or null when it is not a whole non-negative number. */
@@ -718,6 +856,106 @@ function countOf(raw: unknown): number | null {
   if (typeof raw === "number") return Number.isInteger(raw) && raw >= 0 ? raw : null;
   if (typeof raw === "string" && /^\d+$/.test(raw)) return Number(raw);
   return null;
+}
+
+const hourOf = (ms: number) => Math.floor(ms / 3_600_000);
+
+/** The last 720 clock hours' readings, the highest in each hour (see summarizeInngestHistory). */
+function readingsByHour(
+  rows: Array<{ taken_at: string; executions: unknown }>,
+  current: number,
+  now: Date
+): Map<number, number> {
+  const nowHour = hourOf(now.getTime());
+  const byHour = new Map<number, number>([[nowHour, current]]);
+  for (const row of rows) {
+    const ms = Date.parse(row.taken_at);
+    const v = countOf(row.executions);
+    if (!Number.isFinite(ms) || v === null) continue;
+    const hour = hourOf(ms);
+    if (nowHour - hour >= 720 || hour > nowHour) continue;
+    byHour.set(hour, Math.max(byHour.get(hour) ?? 0, v));
+  }
+  return byHour;
+}
+
+/** The app's own count over a stretch, from its hourly rolling-24-hour readings. */
+export interface InAppPeriod {
+  total: number;
+  /** Clock hours in the stretch that had a reading. */
+  hours: number;
+}
+
+/**
+ * The app's count since `since` (the start of Inngest's billing month): the
+ * number to hold against the bill. Each reading is a rolling 24-hour count,
+ * so the first day's readings still hold the day BEFORE the stretch (a bulk
+ * job at 23:00 on the last day of a month sits in 23 of the next month's
+ * readings). Only readings taken a full day in are summed: their windows lie
+ * wholly inside the stretch. Half of the newest reading is added for the last
+ * day, which 24 readings have not yet counted. What is left is an undercount
+ * of about half of the first day, the safe direction for its one use (a bill
+ * is doubted only when it is far BELOW this). `hours` still counts every hour
+ * of the stretch that had a reading. Pure.
+ */
+export function inAppSince(
+  rows: Array<{ taken_at: string; executions: unknown }>,
+  current: number,
+  now: Date,
+  since: Date
+): InAppPeriod {
+  const sinceHour = hourOf(since.getTime());
+  let sum = 0;
+  let hours = 0;
+  for (const [hour, v] of readingsByHour(rows, current, now)) {
+    if (hour < sinceHour) continue;
+    hours += 1;
+    if (hour >= sinceHour + 24) sum += v;
+  }
+  return { total: sum / 24 + current / 2, hours };
+}
+
+export interface InngestBillVerdict {
+  /**
+   * absent: no billed reading was taken (callers that judge the count alone).
+   * unreadable: the read failed. implausible: it answered, with a number that
+   * cannot be the bill. ok: believed.
+   */
+  state: "absent" | "unreadable" | "implausible" | "ok";
+  /** The billed reading, only when it is believed. */
+  billed: InngestBilledUsage | null;
+  /** Billed per counted execution this month, when there is enough to say. Shown, never used to scale. */
+  ratio: number | null;
+}
+
+/**
+ * Whether to believe a billed reading. The bill counts every environment, so
+ * it cannot honestly sit far BELOW the app's own count for the same days: a
+ * reading under half of it (a zero, or one environment's share) is treated as
+ * no reading. Judged only once the month has 3 days of hourly readings with
+ * under a tenth missing; before that the reading is believed as it comes.
+ * The ratio is reported and deliberately NOT used to scale anything: a burst
+ * reaches the bill hours before the rolling count absorbs it, and a ratio that
+ * moved the thresholds would raise false alarms from that alone. Pure.
+ */
+export function judgeInngestBill(
+  billed: InngestBilledUsage | null | undefined,
+  period: InAppPeriod | null,
+  now: Date
+): InngestBillVerdict {
+  if (billed === undefined) return { state: "absent", billed: null, ratio: null };
+  if (billed === null) return { state: "unreadable", billed: null, ratio: null };
+  const elapsedHours = (now.getTime() - Date.parse(billed.periodStart)) / 3_600_000;
+  const measurable =
+    period !== null &&
+    period.total > 0 &&
+    period.hours >= THRESHOLDS.inngestBillCheckMinHours &&
+    period.hours >= elapsedHours * 0.9;
+  if (!measurable) return { state: "ok", billed, ratio: null };
+  const ratio = billed.executions / period.total;
+  return ratio < THRESHOLDS.inngestBillFloor
+    ? { state: "implausible", billed: null, ratio }
+    : { state: "ok", billed, ratio };
 }
 
 /**
@@ -732,17 +970,8 @@ export function summarizeInngestHistory(
   current: number,
   now: Date
 ): InngestHistory {
-  const hourOf = (ms: number) => Math.floor(ms / 3_600_000);
   const nowHour = hourOf(now.getTime());
-  const byHour = new Map<number, number>([[nowHour, current]]);
-  for (const row of rows) {
-    const ms = Date.parse(row.taken_at);
-    const v = countOf(row.executions);
-    if (!Number.isFinite(ms) || v === null) continue;
-    const hour = hourOf(ms);
-    if (nowHour - hour >= 720 || hour > nowHour) continue;
-    byHour.set(hour, Math.max(byHour.get(hour) ?? 0, v));
-  }
+  const byHour = readingsByHour(rows, current, now);
   let sum7 = 0;
   let readings7d = 0;
   let sum30 = 0;
