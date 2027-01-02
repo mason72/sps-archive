@@ -3,6 +3,8 @@ import {
   assessCapacity,
   computeSizeFor,
   findingsToAlert,
+  inAppSince,
+  judgeInngestBill,
   readsInngestUsage,
   summarizeInngestHistory,
   type BacklogReading,
@@ -359,5 +361,301 @@ describe("readsInngestUsage", () => {
     expect(readsInngestUsage("")).toBe(true);
     expect(readsInngestUsage("preview")).toBe(false);
     expect(readsInngestUsage("development")).toBe(false);
+  });
+});
+describe("Inngest: the month is judged from what Inngest BILLED, not from the app's own count", () => {
+  // Mid-December: 15 days of the billing month gone, 16 to go.
+  const now = new Date("2026-12-16T00:00:00Z");
+  const billed = (executions: number, executionsLimit: number | null = 50_000) => ({
+    executions,
+    executionsLimit,
+    periodStart: "2026-12-01T00:00:00Z",
+    periodEnd: "2027-01-01T00:00:00Z",
+  });
+  const counted = (executions: number) => ({
+    runs_24h: Math.floor(executions / 2),
+    step_attempts_24h: executions - Math.floor(executions / 2),
+    executions_24h: executions,
+  });
+  /** A full history at a steady daily count, and the same count over the month so far. */
+  const steady = (perDay: number, daysIn = 15) => ({
+    inngestHistory: { mean7d: perDay, readings7d: 168, total30d: perDay * 30, hours30d: 720 },
+    inngestPeriodInApp: { total: perDay * daysIn, hours: daysIn * 24 },
+  });
+  const run = (
+    inngest: ReturnType<typeof counted> | null,
+    inngestBilled: ReturnType<typeof billed> | null | undefined,
+    options: Partial<ReturnType<typeof steady>> = {},
+    errors: string[] = [],
+    at = now
+  ) =>
+    assessCapacity(
+      { capacity: healthy, backlog: quietBacklog, inngest, inngestBilled, errors },
+      { now: at, ...options }
+    );
+
+  it("the card's case: the app counts a quiet 500 a day while the bill is at 72% of the month", () => {
+    // Two days of the month left, so the forecast adds little and the billed total decides.
+    const late = new Date("2026-12-30T00:00:00Z");
+    // The app's count alone sees nothing to say (this is the old behavior)...
+    expect(keys(run(counted(500), undefined, steady(500, 29), [], late))).toEqual([]);
+    // ...the bill does.
+    const f = run(counted(500), billed(36_000), steady(500, 29), [], late);
+    expect(keys(f)).toEqual(["inngest-executions:warn"]);
+    expect(f[0].headline).toContain("Inngest has billed 36,000 executions so far this month, 72%");
+    expect(keys(run(counted(500), billed(45_000), steady(500, 29), [], late))).toEqual([
+      "inngest-executions:critical",
+    ]);
+  });
+
+  it("72% billed by mid-month is critical: at that rate the month ends past the quota", () => {
+    // 36,000 + 16 days x 500 counted x 2 = 52,000.
+    const f = run(counted(500), billed(36_000), steady(500));
+    expect(keys(f)).toEqual(["inngest-executions:critical"]);
+    expect(f[0].headline).toContain("on course for about 52,000");
+  });
+
+  it("says nothing when the bill and the count are both at the baseline", () => {
+    // 15 days at ~1,000 billed a day (twice the count, as measured 2026-11-30).
+    expect(run(counted(491), billed(15_000), steady(495))).toEqual([]);
+  });
+
+  it("forecasts the month: billed so far plus the days left at the 7-day rate, doubled", () => {
+    // 20,000 + 16 days x 600 x 2 = 39,200 = 78%. With the count undoubled it would be 59%.
+    const f = run(counted(600), billed(20_000), steady(600));
+    expect(keys(f)).toEqual(["inngest-executions:warn"]);
+    expect(f[0].headline).toContain("on course for about 39,200 Inngest executions this month");
+    // The measured ratio is reported (20,000 billed / 9,000 counted), not used.
+    expect(f[0].detail).toContain("billed 2.22 for each execution the app counted");
+  });
+
+  it("the 24-hour rule is doubled too, and says so: 2,600 counted is a tenth of the month", () => {
+    expect(keys(run(counted(2600), undefined, steady(500)))).toEqual([]);
+    const f = run(counted(2600), billed(15_000), steady(500));
+    expect(keys(f)).toEqual(["inngest-executions:warn"]);
+    expect(f[0].headline).toContain(
+      "used about 5,200 Inngest executions in the last 24 hours (2,600 counted, doubled)"
+    );
+  });
+
+  it("a burst in the last hour does not inflate the forecast (the bill sees it before the count does)", () => {
+    // Dec 5 00:00: four days at 500 counted / 1,000 billed, then a 1,500-execution
+    // job in the final hour, billed at once. Billed 7,000 against a rolling count
+    // that has barely moved is a ratio of 3.4; scaling by it forecast 106%.
+    const at = new Date("2026-12-05T00:00:00Z");
+    const f = run(
+      counted(2000),
+      billed(7000),
+      {
+        inngestHistory: { mean7d: 509, readings7d: 97, total30d: 2083, hours30d: 97 },
+        inngestPeriodInApp: { total: 2083, hours: 97 },
+      },
+      [],
+      at
+    );
+    // 7,000 + 27 x 509 x 2 = 34,486 (69%); the day is 4,000 (8%).
+    expect(f).toEqual([]);
+  });
+
+  it("follows the allowance Inngest reports, and does not call a bigger plan Free", () => {
+    expect(run(counted(500), billed(36_000, 1_000_000), steady(500))).toEqual([]);
+    const f = run(counted(500), billed(750_000, 1_000_000), steady(500));
+    expect(keys(f)).toEqual(["inngest-executions:warn"]);
+    expect(f[0].headline).toContain("75% of the plan's 1,000,000");
+    expect(f[0].headline).not.toContain("Free");
+    expect(f[0].action).not.toMatch(/Upgrade the Inngest account to Pro/);
+  });
+
+  it("a bill that cannot be read is a finding, and the month is judged from the count, doubled", () => {
+    const errors = ["inngest billed: Inngest account usage HTTP 401"];
+    // At the baseline: say the bill is unreadable, and nothing else.
+    const quiet = run(counted(491), null, steady(495), errors);
+    expect(keys(quiet)).toEqual(["inngest-billing-unreadable:warn"]);
+    expect(quiet[0].detail).toContain("401");
+    expect(quiet[0].action).toContain("doubled");
+    // 600 a day: 18,000 a month as counted (36%), 36,000 doubled (72%).
+    expect(keys(run(counted(600), undefined, steady(600)))).toEqual([]);
+    const f = run(counted(600), null, steady(600), errors);
+    expect(keys(f)).toEqual(["inngest-billing-unreadable:warn", "inngest-executions:warn"]);
+    expect(f[1].headline).toContain("used about 36,000 Inngest executions in 30 days");
+  });
+
+  it("a bill far under the app's own count is not believed: a zero cannot quiet the alarm", () => {
+    // 700 counted a day for 15 days is 10,500. The bill covers every environment.
+    const zero = run(counted(700), billed(0), steady(700));
+    expect(keys(zero)).toEqual(["inngest-billing-unreadable:warn", "inngest-executions:warn"]);
+    expect(zero[0].headline).toContain("looks wrong");
+    expect(zero[0].detail).toContain("says 0 billed since 2026-12-01");
+    expect(zero[0].detail).toContain("counted about 10,500");
+    // Judged as if there were no bill: 30 days x 700 x 2 = 42,000.
+    expect(zero[1].headline).toContain("used about 42,000 Inngest executions in 30 days");
+    expect(keys(run(counted(700), billed(3000), steady(700)))).toEqual([
+      "inngest-billing-unreadable:warn",
+      "inngest-executions:warn",
+    ]);
+    // Over half of the count is a bill (it can lag): believed.
+    expect(run(counted(700), billed(6000), steady(700))).toEqual([]);
+  });
+
+  it("in the first 3 days of a month there is too little to check the bill against, so it is believed", () => {
+    const early = new Date("2026-12-03T00:00:00Z");
+    const f = run(
+      counted(495),
+      billed(0),
+      {
+        inngestHistory: { mean7d: 495, readings7d: 168, total30d: 14_850, hours30d: 720 },
+        inngestPeriodInApp: { total: 990, hours: 48 },
+      },
+      [],
+      early
+    );
+    expect(f).toEqual([]);
+  });
+
+  it("still judges the bill when the app's own count cannot be read, and claims no doubling", () => {
+    const f = run(null, billed(40_000), {}, ["inngest usage: Inngest Insights HTTP 403"]);
+    expect(keys(f)).toEqual(["inngest-unreadable:warn", "inngest-executions:warn"]);
+    expect(f[1].headline).toContain("Inngest has billed 40,000");
+    expect(f[1].detail).not.toContain("doubled");
+    expect(keys(run(null, billed(10_000), {}, ["inngest usage: x"]))).toEqual(["inngest-unreadable:warn"]);
+  });
+
+  it("neither reading is two findings, no verdict, and says nothing is watching", () => {
+    const f = run(null, null, {}, ["inngest usage: a", "inngest billed: b"]);
+    expect(keys(f)).toEqual(["inngest-billing-unreadable:warn", "inngest-unreadable:warn"]);
+    expect(f[0].detail).toBe("inngest billed: b");
+    expect(f[0].action).toContain("nothing is watching the quota");
+    expect(f[0].action).not.toContain("doubled");
+    expect(f[1].detail).toBe("inngest usage: a");
+  });
+
+  it("a bill read just after the month ended (it lags) forecasts nothing extra and prints real numbers", () => {
+    const after = new Date("2027-01-01T00:30:00Z");
+    const f = run(counted(500), billed(40_000), steady(500, 31), [], after);
+    expect(keys(f)).toEqual(["inngest-executions:warn"]);
+    expect(f[0].headline).toContain("40,000 executions so far this month, 80%");
+    expect(f[0].headline + f[0].detail).not.toMatch(/NaN|Infinity/);
+  });
+});
+
+describe("judgeInngestBill", () => {
+  const now = new Date("2026-12-16T00:00:00Z");
+  const billed = (executions: number) => ({
+    executions,
+    executionsLimit: 50_000,
+    periodStart: "2026-12-01T00:00:00Z",
+    periodEnd: "2027-01-01T00:00:00Z",
+  });
+
+  it("no reading taken, and a failed read, are different states", () => {
+    expect(judgeInngestBill(undefined, null, now)).toEqual({ state: "absent", billed: null, ratio: null });
+    expect(judgeInngestBill(null, { total: 7500, hours: 360 }, now)).toEqual({
+      state: "unreadable",
+      billed: null,
+      ratio: null,
+    });
+  });
+
+  it("reports billed per counted execution over the billing month", () => {
+    const b = billed(30_863);
+    expect(judgeInngestBill(b, { total: 15_000, hours: 360 }, now)).toEqual({
+      state: "ok",
+      billed: b,
+      ratio: 30_863 / 15_000,
+    });
+  });
+
+  it("does not believe a bill under half of the app's own count", () => {
+    expect(judgeInngestBill(billed(3749), { total: 7500, hours: 360 }, now)).toEqual({
+      state: "implausible",
+      billed: null,
+      ratio: 3749 / 7500,
+    });
+    expect(judgeInngestBill(billed(3750), { total: 7500, hours: 360 }, now).state).toBe("ok");
+  });
+
+  it("makes no comparison until the month has 3 days of readings", () => {
+    const b = billed(0);
+    const at71 = new Date("2026-12-03T23:00:00Z");
+    expect(judgeInngestBill(b, { total: 1500, hours: 71 }, at71)).toEqual({ state: "ok", billed: b, ratio: null });
+    expect(judgeInngestBill(b, { total: 1500, hours: 72 }, new Date("2026-12-04T00:00:00Z")).state).toBe(
+      "implausible"
+    );
+  });
+
+  it("makes no comparison when over a tenth of the month's readings are missing, or there is no count", () => {
+    const b = billed(100);
+    // 360 hours gone, 300 read: the count itself is short, so it proves nothing.
+    expect(judgeInngestBill(b, { total: 6000, hours: 300 }, now).state).toBe("ok");
+    expect(judgeInngestBill(b, { total: 6000, hours: 324 }, now).state).toBe("implausible");
+    expect(judgeInngestBill(b, null, now)).toEqual({ state: "ok", billed: b, ratio: null });
+    expect(judgeInngestBill(b, { total: 0, hours: 360 }, now)).toEqual({ state: "ok", billed: b, ratio: null });
+  });
+});
+
+describe("inAppSince", () => {
+  const since = new Date("2026-12-01T00:00:00Z");
+
+  it("counts only the hours from the start of the billing month, one reading per hour", () => {
+    const now = new Date("2026-12-03T10:30:00Z");
+    const at = (iso: string) => ({ taken_at: iso, executions: 480 });
+    const rows = [
+      at("2026-11-30T23:20:00Z"), // last month
+      at("2026-12-01T00:20:00Z"),
+      at("2026-12-01T00:40:00Z"), // same hour: counted once
+      at("2026-12-02T05:20:00Z"),
+    ];
+    // Three hours read. Only the two taken a full day into the month are summed
+    // (Dec 2 05:00 and now), plus half of the newest for the last day.
+    expect(inAppSince(rows, 480, now, since)).toEqual({ total: (480 * 2) / 24 + 240, hours: 3 });
+  });
+
+  it("a heavy last day of the previous month does not leak into this month's count", () => {
+    // 20,000 executions on Nov 30, then 500 a day. The first 24 readings of
+    // December are rolling counts that still hold Nov 30, falling from 20,500
+    // to 500. Three days in, December itself spent about 1,500.
+    const now = new Date("2026-12-04T00:30:00Z");
+    const rows = [];
+    for (let k = 0; k < 72; k++) {
+      const reading = k < 24 ? Math.round(20_500 - (k * 20_000) / 24) : 500;
+      rows.push({
+        taken_at: new Date(since.getTime() + k * 3_600_000 + 20 * 60_000).toISOString(),
+        executions: reading,
+      });
+    }
+    const { total, hours } = inAppSince(rows, 500, now, since);
+    expect(hours).toBe(73);
+    // The plain sum / 24 would say 11,938.
+    expect(total).toBeGreaterThan(1000);
+    expect(total).toBeLessThan(1600);
+  });
+
+  it("nor does a bulk job in the last HOUR of the previous month, which stays in 23 readings", () => {
+    // 20,000 executions between 23:00 and 24:00 on Nov 30, then 500 a day.
+    // Taking half of the first reading off left about 10,700 here, and an
+    // honest bill of 3,000 was then called implausible.
+    const now = new Date("2026-12-04T00:30:00Z");
+    const rows = [];
+    for (let k = 0; k < 72; k++) {
+      rows.push({
+        taken_at: new Date(since.getTime() + k * 3_600_000 + 20 * 60_000).toISOString(),
+        executions: k < 23 ? 20_500 : 500,
+      });
+    }
+    const period = inAppSince(rows, 500, now, since);
+    expect(period.total).toBeLessThan(1600);
+    const bill = {
+      executions: 3000,
+      executionsLimit: 50_000,
+      periodStart: "2026-12-01T00:00:00Z",
+      periodEnd: "2027-01-01T00:00:00Z",
+    };
+    expect(judgeInngestBill(bill, period, now).state).toBe("ok");
+  });
+
+  it("in the first day of a month it is half of the newest reading, whatever last month left behind", () => {
+    const now = new Date("2026-12-01T01:30:00Z");
+    const rows = [{ taken_at: "2026-12-01T00:20:00Z", executions: 20_000 }];
+    expect(inAppSince(rows, 10, now, since)).toEqual({ total: 5, hours: 2 });
   });
 });

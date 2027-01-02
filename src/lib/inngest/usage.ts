@@ -16,7 +16,10 @@
  *     a little high, which is the safe direction for a warning.
  *   - Only the environment this signing key belongs to (production). A branch
  *     environment's runs are billed but not counted here.
- *   - It is a proxy until compared once against the Billing page. On
+ *   - It is a PROXY, and it reads low: on 2026-11-30 the Billing page said
+ *     about twice this (30,863 billed against a ~15,000 pace). The bill itself
+ *     is `readInngestBilledUsage` below; the capacity check judges the month
+ *     from that and doubles this reading where it still uses it. On
  *     2026-11-29 it read 220 runs + 271 step attempts for the 24 hours before
  *     (~15,000 a month at that pace; the cron baseline).
  *   - The free plan keeps 24 hours of history, so 24 hours is the only window
@@ -76,6 +79,102 @@ export function parseUsageResponse(body: InsightsResponse): InngestUsageReading 
   return { runs_24h: runs, step_attempts_24h: steps, executions_24h: runs + steps };
 }
 
+/**
+ * What Inngest has BILLED this account so far in the current period, read from
+ * `GET /v2/account/usage` (same spec as above). Added 2027-01-02.
+ *
+ * Why: the 24-hour reading above is a proxy, and on 2026-11-30 it was about
+ * HALF of the Billing page (30,863 billed against a ~15,000 pace). This is the
+ * meter itself. From the spec, read 2027-01-02: "execution usage for the
+ * current UTC calendar month", "function runs plus steps, across all
+ * environments" (so branch environments are in it, which the proxy cannot
+ * see), and for an account with a finite cap "the same monthly execution total
+ * as the dashboard cap indicator". It "can lag recent activity", which is why
+ * the 24-hour proxy stays: it is what sees a runaway the same hour.
+ *
+ * NOT YET PROVEN against the live API when this was written: no machine that
+ * could run it held the signing key. The spec declares one Bearer scheme for
+ * this route and for Insights, and does not say which key types it accepts.
+ * If the signing key is refused, or the answer cannot be the bill (a zero, or
+ * far under the app's own count), the check says so (`inngest-billing-unreadable`)
+ * and judges the proxy, doubled, instead.
+ */
+const ACCOUNT_USAGE_URL = "https://api.inngest.com/v2/account/usage";
+
+export interface InngestBilledUsage {
+  /** Executions billed so far this period, every environment. */
+  executions: number;
+  /** The plan's allowance for the period; null when the account has none (unlimited). */
+  executionsLimit: number | null;
+  /** ISO timestamps; the period is the UTC calendar month. */
+  periodStart: string;
+  periodEnd: string;
+}
+
+interface AccountUsageResponse {
+  data?: {
+    executions?: unknown;
+    executionsLimit?: unknown;
+    periodStart?: unknown;
+    periodEnd?: unknown;
+  };
+}
+
+/** Read the billed count out of an account-usage answer. Pure. */
+export function parseAccountUsageResponse(body: AccountUsageResponse): InngestBilledUsage {
+  const d = body.data;
+  if (!d) throw new Error("Inngest account usage returned no data");
+  // The API sends int64 as a string ("12500"). A blank or a missing value must
+  // not read as zero: zero billed is exactly what a broken read looks like.
+  const count = (name: string, raw: unknown): number => {
+    const v = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) {
+      throw new Error(`Inngest account usage ${name} is not a count: ${String(raw)}`);
+    }
+    return v;
+  };
+  const when = (name: string, raw: unknown): string => {
+    if (typeof raw !== "string" || !Number.isFinite(Date.parse(raw))) {
+      throw new Error(`Inngest account usage ${name} is not a date: ${String(raw)}`);
+    }
+    return raw;
+  };
+  const periodStart = when("periodStart", d.periodStart);
+  const periodEnd = when("periodEnd", d.periodEnd);
+  if (Date.parse(periodEnd) <= Date.parse(periodStart)) {
+    throw new Error(`Inngest account usage period is empty: ${periodStart} to ${periodEnd}`);
+  }
+  // "Omitted when unlimited" (the spec). Present, it must be a real allowance:
+  // a zero would divide every ratio into NaN or Infinity and silence the check.
+  const executionsLimit =
+    d.executionsLimit === undefined || d.executionsLimit === null
+      ? null
+      : count("executionsLimit", d.executionsLimit);
+  if (executionsLimit === 0) throw new Error("Inngest account usage executionsLimit is zero");
+  return {
+    executions: count("executions", d.executions),
+    executionsLimit,
+    periodStart,
+    periodEnd,
+  };
+}
+
+export async function readInngestBilledUsage(): Promise<InngestBilledUsage> {
+  const key = process.env.INNGEST_SIGNING_KEY;
+  if (!key) throw new Error("INNGEST_SIGNING_KEY is not set");
+  const res = await fetch(ACCOUNT_USAGE_URL, {
+    headers: {
+      Authorization: `Bearer ${key}`,
+      "User-Agent": "pixeltrunk-capacity-check/1",
+    },
+    // A redirect would carry the key to wherever it points.
+    redirect: "error",
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw new Error(`Inngest account usage HTTP ${res.status}`);
+  return parseAccountUsageResponse((await res.json()) as AccountUsageResponse);
+}
+
 export async function readInngestUsage(): Promise<InngestUsageReading> {
   const key = process.env.INNGEST_SIGNING_KEY;
   if (!key) throw new Error("INNGEST_SIGNING_KEY is not set");
@@ -87,6 +186,8 @@ export async function readInngestUsage(): Promise<InngestUsageReading> {
       "User-Agent": "pixeltrunk-capacity-check/1",
     },
     body: JSON.stringify({ query: QUERY }),
+    // A redirect would carry the key to wherever it points.
+    redirect: "error",
     signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) throw new Error(`Inngest Insights HTTP ${res.status}`);

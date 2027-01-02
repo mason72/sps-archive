@@ -514,6 +514,7 @@ attempts from Inngest's Insights API (`POST https://api.inngest.com/v2/insights/
 `src/lib/inngest/usage.ts`) and stores it in `capacity_snapshots.data.inngest`. From those hourly readings it judges
 three things against the plan quota (`INNGEST_PLAN`): what the **last 30 days already spent** (one reading per hour,
 summed, / 24, so a big week stays counted after it ends), the **7-day pace** (x30), and the **last 24 hours** alone.
+(Those are the rules when the bill cannot be read; see "Since 2027-01-02" below for what replaced the first two.)
 Finding `inngest-executions`: warn at 70% of the quota on the 30-day total or the pace, or when one day spends 10%;
 critical at 90%, or when one day spends 30% (a runaway). Finding `inngest-unreadable`: the read failed, so nothing is
 watching. The pace is claimed only after 3 days of hourly readings, and the 30-day total reads low until 30 days exist (the detail says how many hours it has); until then the 24-hour rules carry it. By
@@ -521,9 +522,36 @@ hand: `npx tsx scripts/capacity-check.ts` prints the `Inngest, 24h` line.
 - It counts step ATTEMPTS, so retries count; Inngest's pricing page does not say whether retries are billed.
 - **Calibration against the Billing meter (2026-11-30): the in-app reading is roughly HALF of what Inngest bills.**
   The Billing meter read 30,863 executions for the period ending 2026-11-30, while this reading was ~495 a day (a
-  ~15k/month pace). Treat a capacity-check number as about 2x lower than the bill until re-measured. That billing
-  period also contained the preview-environment duplicate crons (fixed 2026-11-29, below), so recheck the ratio after
-  one clean month and correct this line.
+  ~15k/month pace). That billing period also contained the preview-environment duplicate crons (fixed 2026-11-29,
+  below), so the 2x is one measurement from a month that was not clean.
+- **Since 2027-01-02 the month is judged from the bill itself.** The check also reads `GET
+  https://api.inngest.com/v2/account/usage` (`readInngestBilledUsage`): executions billed so far in the current UTC
+  calendar month, every environment, "the same monthly execution total as the dashboard cap indicator" (Inngest's API
+  spec), plus the plan's allowance, which the check uses in place of `INNGEST_PLAN` when it is present. It is stored in
+  `capacity_snapshots.data.inngestBilled`. Three rules now (warn 70%, critical 90% of the allowance unless said):
+  1. **Billed so far.**
+  2. **Where the month is heading**: billed so far + days left x the 7-day average of the in-app count x 2.
+  3. **The last 24 hours** of the in-app count x 2 (a tenth of the month warns, three tenths is critical). The bill can
+     lag by hours, so this in-app rule is still what sees a runaway the same day.
+  - **Why a fixed x 2 and not a measured ratio.** The first version measured billed / counted over the month and
+    scaled by it. Its review found that a burst reaches the bill hours before the rolling 24-hour count absorbs it, so
+    the ratio jumps (3.4 in a worked example) and turns a harmless job into a false CRITICAL. The ratio is still
+    measured each run (`judgeInngestBill`, from `inAppSince`) and printed in the alert detail, so a person can move
+    `THRESHOLDS.inngestBilledPerCounted` on evidence. It never scales anything by itself.
+  - **A bill that cannot be the bill is not believed.** Once the month has 3 days of hourly readings with under a
+    tenth missing, a billed total under half of the app's own count for the same days (a zero, one environment's
+    share) is treated as unreadable. The bill covers every environment, so it cannot honestly sit below the count.
+  - Finding `inngest-billing-unreadable` (warn): the bill could not be read or was not believed. The month is then
+    judged from the in-app count, doubled: its 30-day total, its 7-day pace x 30, and the last 24 hours. **At the top
+    of the measured baseline that alone can warn** (a 7-day average of 584 or more is 70% once doubled; December ran
+    487 to 724 a day), which is true if the 2x holds.
+  - **Not yet proven against the live API** (2027-01-02): no machine that could run it held the signing key, and the
+    spec does not say which key types `/v2/account/usage` accepts. After the first production run, read the newest
+    `capacity_snapshots` row: `data.inngestBilled` present means it works; `inngest billed: ... HTTP 401` in
+    `data.errors` (and a warning email) means the route needs a key of its own.
+  - Measured the same day from `capacity_snapshots`: the in-app count for December 2026 summed to **16,633** (744 of
+    744 hours read, 487 to 724 a day). Compare that with the Billing page's December total to learn the clean-month
+    ratio. If it is still 2x, the crons alone spend about two thirds of the free plan.
 - Production environment only (the signing key's). Whether Insights stays available on the free plan was not
   verifiable before the downgrade: if `inngest-unreadable` starts firing right after it, that is the likely cause.
 

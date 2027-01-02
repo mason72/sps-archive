@@ -57,6 +57,11 @@ async function main() {
     const i = snapshot.inngest;
     console.log(`Inngest, 24h       ${i.executions_24h.toLocaleString("en-US")} executions (${i.runs_24h} runs + ${i.step_attempts_24h} step attempts); x30 = ${(i.executions_24h * 30).toLocaleString("en-US")}/month against the plan's quota`);
   }
+  if (snapshot.inngestBilled) {
+    const u = snapshot.inngestBilled;
+    const limit = u.executionsLimit ?? null;
+    console.log(`Inngest, billed    ${u.executions.toLocaleString("en-US")} executions since ${u.periodStart.slice(0, 10)}${limit ? ` of ${limit.toLocaleString("en-US")} (${Math.round((u.executions / limit) * 100)}%)` : ""}; Inngest's own meter, every environment`);
+  }
   for (const e of snapshot.errors) console.log(`COULD NOT READ     ${e}`);
 
   console.log("");
